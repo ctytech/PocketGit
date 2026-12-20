@@ -4,6 +4,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import java.io.File
 import java.io.IOException
@@ -59,28 +60,39 @@ class TlsProxy(
     }
 
     private suspend fun handle(client: Socket) {
+        var upstream: Socket? = null
         try {
-            val upstream = Socket(targetHost, targetPort)
-            pump(client.getInputStream(), upstream.getOutputStream())
-            pump(upstream.getInputStream(), client.getOutputStream())
+            upstream = Socket(targetHost, targetPort)
+            // Both directions must run concurrently: the old sequential
+            // pumps deadlocked — the upstream->client pump never started
+            // until the client closed its write side, but the client was
+            // waiting for the response. HTTPS appeared to hang forever.
+            coroutineScope {
+                launch { pump(client.getInputStream(), upstream!!) }
+                launch { pump(upstream!!.getInputStream(), client) }
+            }
         } catch (_: Exception) {
             // Client disconnects / bad handshakes are routine.
         } finally {
+            runCatching { upstream?.close() }
             runCatching { client.close() }
         }
     }
 
-    private suspend fun pump(input: java.io.InputStream, output: java.io.OutputStream) {
+    private fun pump(input: java.io.InputStream, output: Socket) {
         try {
+            val out = output.getOutputStream()
             val buf = ByteArray(16 * 1024)
             while (true) {
                 val read = input.read(buf)
                 if (read <= 0) break
-                output.write(buf, 0, read)
-                output.flush()
+                out.write(buf, 0, read)
+                out.flush()
             }
         } catch (_: IOException) {
-            // Peer closed; the other pump will notice too.
+            // Peer closed; signal EOF downstream so the other pump can end.
+        } finally {
+            runCatching { output.shutdownOutput() }
         }
     }
 

@@ -119,7 +119,16 @@ extracts the archive, commits, and pushes back.
 - **Ktor HTTPS**: Ktor 3.0.3 exposes no `ssl()` connector DSL here, so when
   HTTPS is enabled the Ktor engine binds `127.0.0.1:18080` and a JDK
   `TlsProxy` terminates TLS on the public port with the generated
-  self-signed PKCS12 keystore.
+  self-signed PKCS12 keystore. Its two byte pumps must run concurrently —
+  sequential pumps deadlock (the response direction never starts until the
+  client disconnects), which made HTTPS hang before this was fixed.
+- **SPA routing**: git HTTP handlers match only the exact
+  `/{owner}/{repo}/info/refs` and `/{owner}/{repo}/{action}` endpoints.
+  A tailcard there swallowed every >=2-segment request (including
+  `/assets/*.js`) and 404'd before the SPA handler ran, leaving a
+  title-only page. The SPA handler derives the path from
+  `request.path()` (Ktor 3's `{...}` parameter is unreliable) and returns
+  a real 404 for missing file-like assets instead of index.html.
 - **Git HTTP**: `UploadPack`/`ReceivePack` default to bi-directional-pipe
   mode (advertise-refs-first, for SSH); the HTTP handlers set
   `setBiDirectionalPipe(false)`. 401 responses carry

@@ -56,10 +56,13 @@ fun Route.gitHttpRoutes(
         return auth.canWrite(user, repo)
     }
 
-    get("/{owner}/{repo}/{...}") {
+    // Match only the exact git endpoints. A tailcard (/{...}) here would
+    // swallow every >=2-segment request — including SPA assets such as
+    // /assets/index-*.js — and answer 404 before spaRoutes ever runs,
+    // leaving the browser with only the static <title> from index.html.
+    get("/{owner}/{repo}/info/refs") {
         val owner = call.parameters["owner"] ?: return@get call.respond(HttpStatusCode.BadRequest)
         val rawRepo = call.parameters["repo"] ?: return@get call.respond(HttpStatusCode.BadRequest)
-        if (!call.request.path().trimEnd('/').endsWith("/info/refs")) return@get call.respond(HttpStatusCode.NotFound)
         if (!rawRepo.endsWith(".git")) return@get call.respond(HttpStatusCode.NotFound)
         val repoName = rawRepo.removeSuffix(".git")
         val repo = call.findRepo(owner, repoName) ?: return@get call.respond(HttpStatusCode.NotFound, mapOf("error" to "Repository not found"))
@@ -101,13 +104,15 @@ fun Route.gitHttpRoutes(
         }
     }
 
-    post("/{owner}/{repo}/{...}") {
+    // Exact endpoints only, for the same reason as the GET above: a
+    // tailcard would shadow other 3+-segment POSTs.
+    post("/{owner}/{repo}/{action}") {
         val owner = call.parameters["owner"] ?: return@post call.respond(HttpStatusCode.BadRequest)
         val rawRepo = call.parameters["repo"] ?: return@post call.respond(HttpStatusCode.BadRequest)
         if (!rawRepo.endsWith(".git")) return@post call.respond(HttpStatusCode.NotFound)
         val repoName = rawRepo.removeSuffix(".git")
         val repo = call.findRepo(owner, repoName) ?: return@post call.respond(HttpStatusCode.NotFound, mapOf("error" to "Repository not found"))
-        val action = call.request.path().trimEnd('/').substringAfterLast('/')
+        val action = call.parameters["action"] ?: return@post call.respond(HttpStatusCode.NotFound)
         val isUpload = action == "git-upload-pack"
         val isReceive = action == "git-receive-pack"
         if (!isUpload && !isReceive) return@post call.respond(HttpStatusCode.NotFound)

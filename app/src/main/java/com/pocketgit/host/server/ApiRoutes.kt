@@ -292,19 +292,36 @@ fun Route.apiRoutes(s: ServerServices) {
 
 fun Route.spaRoutes(context: Context) {
     get("/{...}") {
-        val path = call.parameters["..."]?.trim('/') ?: ""
+        // Use the raw request path, not the tailcard parameter: Ktor 3's
+        // "{...}" selector does not reliably expose its value via
+        // call.parameters["..."], which left `path` empty and served
+        // index.html for every URL (assets included).
+        val path = call.request.path().trim('/')
         if (path.startsWith("api/") || path.startsWith("backup/") || path.contains(".git/") || path.endsWith(".git")) {
             return@get call.respond(HttpStatusCode.NotFound, ErrorDto("Not found"))
         }
         val assetPath = if (path.isEmpty()) "web/index.html" else "web/$path"
-        if (assetPath.contains("..")) return@get call.respond(HttpStatusCode.BadRequest)
+        if (path.split('/').any { it == ".." }) return@get call.respond(HttpStatusCode.BadRequest)
         val bytes = runCatching { context.assets.open(assetPath).use { it.readBytes() } }.getOrNull()
-            ?: runCatching { context.assets.open("web/index.html").use { it.readBytes() } }.getOrNull()
-            ?: return@get call.respond(HttpStatusCode.ServiceUnavailable, ErrorDto("Web UI not built yet. Run: cd web && npm run build"))
+        if (bytes == null) {
+            // Only extensionless paths are SPA routes; a missing .js/.css/…
+            // asset must be a real 404, not index.html — serving HTML with
+            // 200 for a <script type="module"> request makes the browser
+            // refuse to execute it and render a blank page (title only).
+            val isFileLike = path.substringAfterLast('.', "")
+                .lowercase() in setOf("js", "css", "json", "svg", "png", "ico", "woff", "woff2", "map", "html", "txt", "xml")
+            if (isFileLike || path.startsWith("assets/")) {
+                android.util.Log.w("PocketGit", "SPA asset not found: $assetPath")
+                return@get call.respond(HttpStatusCode.NotFound, ErrorDto("Asset not found: $path"))
+            }
+            val indexBytes = runCatching { context.assets.open("web/index.html").use { it.readBytes() } }.getOrNull()
+                ?: return@get call.respond(HttpStatusCode.ServiceUnavailable, ErrorDto("Web UI not built yet. Run: cd web && npm run build"))
+            return@get call.respondBytes(indexBytes, ContentType.Text.Html.withCharset(Charsets.UTF_8))
+        }
         val contentType = when (assetPath.substringAfterLast('.', "")) {
-            "html" -> ContentType.Text.Html
-            "js" -> ContentType.Application.JavaScript
-            "css" -> ContentType.parse("text/css")
+            "html" -> ContentType.Text.Html.withCharset(Charsets.UTF_8)
+            "js" -> ContentType.Application.JavaScript.withCharset(Charsets.UTF_8)
+            "css" -> ContentType.parse("text/css").withCharset(Charsets.UTF_8)
             "json" -> ContentType.Application.Json
             "svg" -> ContentType.Image.SVG
             "png" -> ContentType.Image.PNG
