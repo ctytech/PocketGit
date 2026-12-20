@@ -1,0 +1,318 @@
+package com.pocketgit.host.server
+
+import android.content.Context
+import com.pocketgit.host.auth.AuthService
+import com.pocketgit.host.data.*
+import com.pocketgit.host.storage.StorageManager
+import com.pocketgit.host.util.Security
+import io.ktor.http.*
+import io.ktor.server.application.*
+import io.ktor.server.request.*
+import io.ktor.server.response.*
+import io.ktor.server.routing.*
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import java.io.File
+
+suspend fun ApplicationCall.resolveUser(s: ServerServices): UserEntity? {
+    val cookie = request.cookies[AuthService.SESSION_COOKIE]
+    if (!cookie.isNullOrBlank()) {
+        val user = s.auth.userForSessionToken(cookie)
+        if (user != null) return user
+    }
+    val bearer = Security.parseAuthorization(request.headers[HttpHeaders.Authorization])
+    if (bearer is Security.AuthHeader.Bearer) return s.auth.authenticateGit(bearer)
+    return null
+}
+
+suspend fun ApplicationCall.requireUser(s: ServerServices): UserEntity =
+    resolveUser(s) ?: throw ApiException(HttpStatusCode.Unauthorized, "Authentication required")
+
+suspend fun ApplicationCall.requireAdmin(s: ServerServices): UserEntity {
+    val user = requireUser(s)
+    if (user.role != UserRole.ADMIN) throw ApiException(HttpStatusCode.Forbidden, "Admin required")
+    return user
+}
+
+suspend fun ApplicationCall.requirePrimary(s: ServerServices) {
+    if (s.isReplica()) throw ApiException(HttpStatusCode.Forbidden, "This device is a replica (read-only)")
+}
+
+suspend fun ApplicationCall.requireViewRepo(s: ServerServices, repo: RepoEntity): UserEntity? {
+    val user = resolveUser(s)
+    if (!s.auth.canView(user, repo)) throw ApiException(HttpStatusCode.Forbidden, "Access denied")
+    return user
+}
+
+suspend fun ApplicationCall.requireWriteRepo(s: ServerServices, repo: RepoEntity): UserEntity {
+    requirePrimary(s)
+    val user = requireUser(s)
+    if (!s.auth.canWrite(user, repo)) throw ApiException(HttpStatusCode.Forbidden, "Write access required")
+    return user
+}
+
+suspend fun ApplicationCall.requireManageRepo(s: ServerServices, repo: RepoEntity): UserEntity {
+    requirePrimary(s)
+    val user = requireUser(s)
+    if (!s.auth.canManageRepo(user, repo)) throw ApiException(HttpStatusCode.Forbidden, "Repository management requires owner or admin role")
+    return user
+}
+
+suspend fun ApplicationCall.requireAnyView(s: ServerServices, repo: RepoEntity): UserEntity =
+    requireUser(s).also { if (!s.auth.canView(it, repo)) throw ApiException(HttpStatusCode.Forbidden, "Access denied") }
+
+fun Route.apiRoutes(s: ServerServices) {
+    route("/api/v1") {
+        get("/health") { call.respond(HealthDto(ok = true, version = "0.1.0")) }
+
+        route("/auth") {
+            post("/login") {
+                val body = call.receive<LoginRequest>()
+                val user = s.auth.authenticate(body.username, body.password)
+                    ?: return@post call.respond(HttpStatusCode.Unauthorized, ErrorDto("Invalid username or password"))
+                val token = s.auth.createSession(user.id)
+                call.response.cookies.append(
+                    Cookie(
+                        name = AuthService.SESSION_COOKIE, value = token, path = "/",
+                        maxAge = (AuthService.SESSION_TTL_MS / 1000).toInt(), httpOnly = true,
+                        extensions = mapOf("SameSite" to "Lax"),
+                    )
+                )
+                call.respond(s.userDto(user))
+            }
+            post("/logout") {
+                s.auth.destroySession(call.request.cookies[AuthService.SESSION_COOKIE])
+                call.response.cookies.append(
+                    Cookie(name = AuthService.SESSION_COOKIE, value = "", path = "/", maxAge = 0, httpOnly = true)
+                )
+                call.respond(HttpStatusCode.NoContent)
+            }
+            post("/register") {
+                try {
+                    val body = call.receive<RegisterRequest>()
+                    val user = s.auth.registerWithInvite(body.inviteCode, body.username, body.password)
+                    call.respond(HttpStatusCode.Created, s.userDto(user))
+                } catch (e: IllegalArgumentException) {
+                    call.respond(HttpStatusCode.BadRequest, ErrorDto(e.message ?: "Registration failed"))
+                } catch (e: IllegalStateException) {
+                    call.respond(HttpStatusCode.Conflict, ErrorDto(e.message ?: "Registration failed"))
+                }
+            }
+            get("/me") { call.respond(s.userDto(call.requireUser(s))) }
+        }
+
+        route("/account") {
+            get("/tokens") {
+                val user = call.requireUser(s)
+                call.respond(s.db.tokens().byUser(user.id).map { TokenDto(it.id, it.name, it.prefix, it.createdAt, it.lastUsedAt) })
+            }
+            post("/tokens") {
+                val user = call.requireUser(s)
+                call.requirePrimary(s)
+                val body = call.receive<CreateTokenRequest>()
+                val (id, raw) = s.auth.createPersonalAccessToken(user.id, body.name)
+                call.respond(HttpStatusCode.Created, CreatedTokenDto(id, raw))
+            }
+            delete("/tokens/{id}") {
+                val user = call.requireUser(s)
+                call.requirePrimary(s)
+                s.db.tokens().delete(call.parameters["id"]?.toLongOrNull() ?: throw ApiException(HttpStatusCode.BadRequest, "Invalid id"), user.id)
+                call.respond(HttpStatusCode.NoContent)
+            }
+            get("/ssh-keys") {
+                val user = call.requireUser(s)
+                call.respond(s.db.sshKeys().byUser(user.id).map { SshKeyDto(it.id, it.title, it.publicKey, it.fingerprint, it.createdAt) })
+            }
+            post("/ssh-keys") {
+                val user = call.requireUser(s)
+                call.requirePrimary(s)
+                val body = call.receive<CreateSshKeyRequest>()
+                try {
+                    val key = s.auth.addSshKey(user.id, body.title, body.publicKey)
+                    call.respond(HttpStatusCode.Created, SshKeyDto(key.id, key.title, key.publicKey, key.fingerprint, key.createdAt))
+                } catch (e: IllegalArgumentException) {
+                    call.respond(HttpStatusCode.BadRequest, ErrorDto(e.message ?: "Invalid SSH key"))
+                }
+            }
+            delete("/ssh-keys/{id}") {
+                val user = call.requireUser(s)
+                call.requirePrimary(s)
+                s.db.sshKeys().delete(call.parameters["id"]?.toLongOrNull() ?: throw ApiException(HttpStatusCode.BadRequest, "Invalid id"), user.id)
+                call.respond(HttpStatusCode.NoContent)
+            }
+        }
+
+        route("/admin") {
+            get("/users") {
+                call.requireAdmin(s)
+                call.respond(s.db.users().all().map { s.userDto(it) })
+            }
+            post("/users/{id}/disable") {
+                val admin = call.requireAdmin(s); call.requirePrimary(s)
+                val user = s.db.users().byId(call.parameters["id"]?.toLongOrNull() ?: throw ApiException(HttpStatusCode.BadRequest, "Invalid id"))
+                    ?: throw ApiException(HttpStatusCode.NotFound, "User not found")
+                if (user.id == admin.id) throw ApiException(HttpStatusCode.BadRequest, "Cannot disable yourself")
+                s.db.users().update(user.copy(enabled = false))
+                call.respond(HttpStatusCode.NoContent)
+            }
+            post("/users/{id}/enable") {
+                call.requireAdmin(s); call.requirePrimary(s)
+                val user = s.db.users().byId(call.parameters["id"]?.toLongOrNull() ?: throw ApiException(HttpStatusCode.BadRequest, "Invalid id"))
+                    ?: throw ApiException(HttpStatusCode.NotFound, "User not found")
+                s.db.users().update(user.copy(enabled = true))
+                call.respond(HttpStatusCode.NoContent)
+            }
+            get("/invites") {
+                call.requireAdmin(s)
+                call.respond(s.db.invites().all().map { InviteDto(it.id, it.createdBy, it.createdAt, it.expiresAt, it.usedBy) })
+            }
+            post("/invites") {
+                val admin = call.requireAdmin(s); call.requirePrimary(s)
+                val (id, code) = s.auth.createInvite(admin.id)
+                val invite = s.db.invites().byHash(Security.hashSecret(code))
+                call.respond(HttpStatusCode.Created, CreatedInviteDto(id, code, invite?.expiresAt ?: System.currentTimeMillis() + AuthService.INVITE_TTL_MS))
+            }
+            delete("/invites/{id}") {
+                call.requireAdmin(s); call.requirePrimary(s)
+                s.db.invites().delete(call.parameters["id"]?.toLongOrNull() ?: throw ApiException(HttpStatusCode.BadRequest, "Invalid id"))
+                call.respond(HttpStatusCode.NoContent)
+            }
+            get("/server") {
+                call.requireAdmin(s)
+                val settings = s.db.settings()
+                call.respond(
+                    ServerStatusDto(
+                        running = true,
+                        httpPort = settings.httpPort(),
+                        httpsEnabled = settings.httpsEnabled(),
+                        sshPort = settings.sshPort(),
+                        serverRole = s.serverRole().name,
+                        syncIntervalMinutes = settings.syncIntervalMinutes(),
+                        storagePath = s.storage.workingRoot.absolutePath,
+                        safFolder = settings.get(StorageManager.KEY_SAF_LABEL),
+                        version = "0.1.0",
+                        localUrl = "http://${localIpAddress()}:${settings.httpPort()}",
+                    )
+                )
+            }
+            patch("/server") {
+                call.requireAdmin(s); call.requirePrimary(s)
+                val body = call.receive<UpdateServerRequest>()
+                val settings = s.db.settings()
+                body.httpPort?.let { settings.put(SettingEntity(SettingsKeys.HTTP_PORT, it.toString())) }
+                body.httpsEnabled?.let { settings.put(SettingEntity(SettingsKeys.HTTPS_ENABLED, it.toString())) }
+                body.sshPort?.let { settings.put(SettingEntity(SettingsKeys.SSH_PORT, it.toString())) }
+                body.syncIntervalMinutes?.let { settings.put(SettingEntity(SettingsKeys.SYNC_INTERVAL_MINUTES, it.toString())) }
+                call.respond(HttpStatusCode.NoContent)
+            }
+            get("/backup") {
+                call.requireAdmin(s)
+                call.respond(s.db.backupPeers().all().map { PeerDto(it.id, it.label, it.url, it.pairedAt, it.lastSyncAt, it.lastSyncOk) })
+            }
+            post("/backup/pairing") {
+                call.requireAdmin(s); call.requirePrimary(s)
+                val token = Security.randomToken(24)
+                val expiresAt = System.currentTimeMillis() + 30L * 24 * 60 * 60 * 1000
+                s.db.settings().put(SettingEntity(SettingsKeys.BACKUP_PAIRING_TOKEN, token))
+                s.db.settings().put(SettingEntity(SettingsKeys.BACKUP_PAIRING_TOKEN_HASH, Security.hashSecret(token)))
+                s.db.settings().put(SettingEntity(SettingsKeys.BACKUP_PAIRING_EXPIRES_AT, expiresAt.toString()))
+                s.db.backupPeers().insert(
+                    BackupPeerEntity(label = "Replica", url = "", tokenHash = Security.hashSecret(token))
+                )
+                call.respond(
+                    HttpStatusCode.Created,
+                    PairingDto(url = "http://${localIpAddress()}:${s.db.settings().httpPort()}", token = token, expiresAt = expiresAt),
+                )
+            }
+            get("/logs") {
+                call.requireAdmin(s)
+                call.respond(s.logBuffer.recent())
+            }
+        }
+    }
+
+    route("/backup/v1") {
+        suspend fun ApplicationCall.bearer(): String? =
+            (Security.parseAuthorization(request.headers[HttpHeaders.Authorization]) as? Security.AuthHeader.Bearer)?.token
+
+        suspend fun ApplicationCall.requirePairingToken(): Boolean {
+            if (s.serverRole() != ServerRole.PRIMARY) return false
+            val token = bearer() ?: return false
+            val expiresAt = s.db.settings().get(SettingsKeys.BACKUP_PAIRING_EXPIRES_AT)?.toLongOrNull() ?: 0L
+            if (expiresAt > 0 && expiresAt < System.currentTimeMillis()) return false
+            val hash = s.db.settings().get(SettingsKeys.BACKUP_PAIRING_TOKEN_HASH) ?: return false
+            return Security.constantTimeEquals(Security.hashSecret(token), hash)
+        }
+
+        suspend fun ApplicationCall.requireReplicaToken(): Boolean {
+            val token = bearer() ?: return false
+            val stored = s.db.settings().get(SettingsKeys.BACKUP_PRIMARY_TOKEN) ?: return false
+            return Security.constantTimeEquals(token, stored)
+        }
+
+        post("/sync-request") {
+            if (!call.requireReplicaToken()) return@post call.respond(HttpStatusCode.Unauthorized, ErrorDto("Invalid backup token"))
+            val url = s.db.settings().get(SettingsKeys.BACKUP_PRIMARY_URL) ?: return@post call.respond(HttpStatusCode.InternalServerError)
+            val token = s.db.settings().get(SettingsKeys.BACKUP_PRIMARY_TOKEN) ?: return@post call.respond(HttpStatusCode.InternalServerError)
+            CoroutineScope(Dispatchers.IO).launch {
+                val ok = runCatching { s.sync.pullFromPrimary(url, token) }.isSuccess
+                s.db.settings().put(SettingEntity(SettingsKeys.BACKUP_LAST_SYNC_AT, System.currentTimeMillis().toString()))
+                s.db.settings().put(SettingEntity(SettingsKeys.BACKUP_LAST_SYNC_OK, ok.toString()))
+                s.logBuffer.log(if (ok) "INFO" else "ERROR", "Replica sync ${if (ok) "succeeded" else "failed"}")
+            }
+            call.respond(HttpStatusCode.Accepted)
+        }
+        get("/snapshot") {
+            if (!call.requirePairingToken()) return@get call.respond(HttpStatusCode.Unauthorized, ErrorDto("Invalid backup token"))
+            call.respondText(s.sync.exportSnapshotJson(), ContentType.Application.Json)
+        }
+        get("/asset/{id}") {
+            if (!call.requirePairingToken()) return@get call.respond(HttpStatusCode.Unauthorized, ErrorDto("Invalid backup token"))
+            val asset = s.db.releases().assetById(call.parameters["id"]?.toLongOrNull() ?: return@get call.respond(HttpStatusCode.BadRequest))
+                ?: return@get call.respond(HttpStatusCode.NotFound)
+            val file = File(s.storage.assetsRoot, asset.storagePath)
+            if (!file.exists()) return@get call.respond(HttpStatusCode.NotFound)
+            call.respondFile(file)
+        }
+        post("/demote") {
+            if (!call.requirePairingToken()) return@post call.respond(HttpStatusCode.Unauthorized, ErrorDto("Invalid backup token"))
+            s.db.settings().put(SettingEntity(SettingsKeys.SERVER_ROLE, ServerRole.REPLICA.name))
+            s.db.settings().put(SettingEntity(SettingsKeys.BACKUP_PAIRING_TOKEN, ""))
+            s.db.settings().put(SettingEntity(SettingsKeys.BACKUP_PAIRING_TOKEN_HASH, ""))
+            call.respond(HttpStatusCode.NoContent)
+        }
+        get("/status") {
+            val ok = call.requirePairingToken() || call.requireReplicaToken()
+            if (!ok) return@get call.respond(HttpStatusCode.Unauthorized, ErrorDto("Invalid backup token"))
+            call.respond(mapOf("role" to s.serverRole().name))
+        }
+    }
+}
+
+fun Route.spaRoutes(context: Context) {
+    get("/{...}") {
+        val path = call.parameters["..."]?.trim('/') ?: ""
+        if (path.startsWith("api/") || path.startsWith("backup/") || path.contains(".git/") || path.endsWith(".git")) {
+            return@get call.respond(HttpStatusCode.NotFound, ErrorDto("Not found"))
+        }
+        val assetPath = if (path.isEmpty()) "web/index.html" else "web/$path"
+        if (assetPath.contains("..")) return@get call.respond(HttpStatusCode.BadRequest)
+        val bytes = runCatching { context.assets.open(assetPath).use { it.readBytes() } }.getOrNull()
+            ?: runCatching { context.assets.open("web/index.html").use { it.readBytes() } }.getOrNull()
+            ?: return@get call.respond(HttpStatusCode.ServiceUnavailable, ErrorDto("Web UI not built yet. Run: cd web && npm run build"))
+        val contentType = when (assetPath.substringAfterLast('.', "")) {
+            "html" -> ContentType.Text.Html
+            "js" -> ContentType.Application.JavaScript
+            "css" -> ContentType.parse("text/css")
+            "json" -> ContentType.Application.Json
+            "svg" -> ContentType.Image.SVG
+            "png" -> ContentType.Image.PNG
+            "ico" -> ContentType.Image.XIcon
+            "woff2" -> ContentType.parse("font/woff2")
+            "map" -> ContentType.Application.Json
+            else -> ContentType.Application.OctetStream
+        }
+        call.respondBytes(bytes, contentType)
+    }
+}

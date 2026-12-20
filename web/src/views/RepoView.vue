@@ -1,0 +1,267 @@
+<template>
+  <div v-if="error" class="error">{{ error }}</div>
+  <template v-else-if="repo">
+    <h1>{{ repo.ownerUsername }}/{{ repo.name }}</h1>
+    <p>
+      <span class="badge" :class="{ private: repo.visibility === 'PRIVATE' }">{{ repo.visibility.toLowerCase() }}</span>
+      <span v-if="repo.description"> {{ repo.description }}</span>
+    </p>
+    <p class="muted">Clone: <code>http://&lt;server&gt;/{{ repo.ownerUsername }}/{{ repo.name }}.git</code></p>
+    <p class="muted">Default branch: {{ repo.defaultBranch }}</p>
+
+    <nav class="tabs">
+      <router-link :to="{ name: 'repo', params, query: { tab: 'files' } }">Files</router-link>
+      <router-link :to="{ name: 'repo', params, query: { tab: 'commits' } }">Commits</router-link>
+      <router-link :to="{ name: 'repo', params, query: { tab: 'branches' } }">Branches</router-link>
+      <router-link :to="{ name: 'repo', params, query: { tab: 'issues' } }">Issues</router-link>
+      <router-link :to="{ name: 'repo', params, query: { tab: 'pulls' } }">Pull requests</router-link>
+      <router-link :to="{ name: 'repo', params, query: { tab: 'releases' } }">Releases</router-link>
+    </nav>
+
+    <div v-if="tab === 'files'">
+      <div class="row">
+        <select v-model="refName" @change="loadFiles">
+          <option v-for="b in branches" :key="b.name" :value="b.name">{{ b.name }}</option>
+        </select>
+        <button class="secondary" v-if="path" @click="goUp">.. up</button>
+        <span class="muted">{{ path || '/' }}</span>
+        <label class="muted" style="margin-left: auto">Upload zip/tar.gz
+          <input type="file" accept=".zip,.tar.gz,.tgz" style="width: auto" @change="onUpload" />
+        </label>
+      </div>
+      <table v-if="entries.length">
+        <tbody>
+          <tr v-for="entry in entries" :key="entry.path">
+            <td>{{ entry.isDirectory ? '📁' : '📄' }}</td>
+            <td>
+              <router-link v-if="entry.isDirectory" :to="{ name: 'repo', params, query: { tab: 'files', ref: refName, path: entry.path } }">{{ entry.name }}</router-link>
+              <a v-else href="#" @click.prevent="viewBlob(entry.path)">{{ entry.name }}</a>
+            </td>
+            <td class="muted">{{ entry.size }}</td>
+            <td class="muted"><code>{{ entry.sha.slice(0, 7) }}</code></td>
+          </tr>
+        </tbody>
+      </table>
+      <p v-else class="muted">Empty directory.</p>
+      <div v-if="selectedBlob">
+        <h3>{{ selectedBlob.path }}</h3>
+        <pre>{{ selectedBlob.text }}</pre>
+      </div>
+      <div v-if="readmeHtml" class="card markdown-body" v-html="readmeHtml"></div>
+    </div>
+
+    <div v-else-if="tab === 'commits'">
+      <table>
+        <tbody>
+          <tr v-for="commit in commits" :key="commit.sha">
+            <td><code>{{ commit.shortSha }}</code></td>
+            <td>{{ commit.shortMessage }}</td>
+            <td class="muted">{{ commit.authorName }} · {{ formatDate(commit.authorTime) }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div v-else-if="tab === 'branches'">
+      <ul>
+        <li v-for="b in branches" :key="b.name"><code>{{ b.name }}</code> <span class="muted">{{ b.sha.slice(0, 7) }}</span></li>
+      </ul>
+      <h3>Tags</h3>
+      <ul>
+        <li v-for="t in tags" :key="t.name"><code>{{ t.name }}</code> <span class="muted">{{ t.sha.slice(0, 7) }}</span></li>
+      </ul>
+      <form class="row" @submit.prevent="createTag">
+        <input v-model="newTag" placeholder="v1.0.0" />
+        <button type="submit">Create tag at {{ refName }}</button>
+      </form>
+    </div>
+
+    <div v-else-if="tab === 'issues'">
+      <form @submit.prevent="createIssue" class="card">
+        <label>Title</label>
+        <input v-model="newIssue.title" />
+        <label>Body</label>
+        <textarea v-model="newIssue.body" rows="4"></textarea>
+        <button type="submit" style="margin-top: 0.5rem">Create issue</button>
+      </form>
+      <div v-for="issue in issues" :key="issue.id" class="card">
+        <router-link :to="{ name: 'issue', params: { ...params, number: String(issue.number) } }">
+          #{{ issue.number }} {{ issue.title }}
+        </router-link>
+        <span class="badge">{{ issue.state.toLowerCase() }}</span>
+        <p class="muted">by {{ issue.authorUsername }} · {{ formatDate(issue.createdAt) }}</p>
+      </div>
+    </div>
+
+    <div v-else-if="tab === 'pulls'">
+      <form @submit.prevent="createPull" class="card">
+        <label>Title</label>
+        <input v-model="newPull.title" />
+        <label>Body</label>
+        <textarea v-model="newPull.body" rows="3"></textarea>
+        <div class="row">
+          <label>From (head)</label>
+          <select v-model="newPull.headBranch"><option v-for="b in branches" :key="b.name" :value="b.name">{{ b.name }}</option></select>
+          <label>Into (base)</label>
+          <select v-model="newPull.baseBranch"><option v-for="b in branches" :key="b.name" :value="b.name">{{ b.name }}</option></select>
+        </div>
+        <button type="submit" style="margin-top: 0.5rem">Create pull request</button>
+      </form>
+      <div v-for="pr in pulls" :key="pr.id" class="card">
+        <router-link :to="{ name: 'pull', params: { ...params, number: String(pr.number) } }">
+          #{{ pr.number }} {{ pr.title }}
+        </router-link>
+        <span class="badge">{{ pr.state.toLowerCase() }}</span>
+        <p class="muted">{{ pr.headBranch }} → {{ pr.baseBranch }} · by {{ pr.authorUsername }}</p>
+      </div>
+    </div>
+
+    <div v-else-if="tab === 'releases'">
+      <form @submit.prevent="createRelease" class="card">
+        <label>Tag</label>
+        <input v-model="newRelease.tag" placeholder="v1.0.0" />
+        <label>Name</label>
+        <input v-model="newRelease.name" />
+        <label>Body</label>
+        <textarea v-model="newRelease.body" rows="3"></textarea>
+        <button type="submit" style="margin-top: 0.5rem">Create release</button>
+      </form>
+      <div v-for="release in releases" :key="release.id" class="card">
+        <strong>{{ release.name }}</strong> <code>{{ release.tag }}</code>
+        <p>{{ release.body }}</p>
+        <p class="muted">{{ formatDate(release.createdAt) }}</p>
+      </div>
+    </div>
+  </template>
+</template>
+
+<script setup lang="ts">
+import { onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
+import DOMPurify from 'dompurify'
+import { marked } from 'marked'
+import { api, decodeBase64Utf8, formatDate, type Commit, type FileEntry, type Issue, type PullRequest, type Release, type Repo } from '../api'
+
+const route = useRoute()
+const params = { owner: String(route.params.owner), repo: String(route.params.repo) }
+const tab = ref((route.query.tab as string) || 'files')
+const refName = ref('')
+const path = ref((route.query.path as string) || '')
+const repo = ref<Repo | null>(null)
+const entries = ref<FileEntry[]>([])
+const commits = ref<Commit[]>([])
+const branches = ref<Array<{ name: string; sha: string }>>([])
+const tags = ref<Array<{ name: string; sha: string }>>([])
+const issues = ref<Issue[]>([])
+const pulls = ref<PullRequest[]>([])
+const releases = ref<Release[]>([])
+const selectedBlob = ref<{ path: string; text: string } | null>(null)
+const readmeHtml = ref('')
+const error = ref('')
+const serverStatus = ref<{ sshPort: number }>({ sshPort: 2222 })
+const newTag = ref('')
+const newIssue = ref({ title: '', body: '' })
+const newPull = ref({ title: '', body: '', headBranch: '', baseBranch: '' })
+const newRelease = ref({ tag: '', name: '', body: '' })
+
+async function loadFiles() {
+  selectedBlob.value = null
+  readmeHtml.value = ''
+  entries.value = await api.tree(params.owner, params.repo, refName.value, path.value)
+  for (const candidate of ['README.md', 'README', 'readme.md']) {
+    try {
+      const blob = await api.blob(params.owner, params.repo, refName.value, candidate)
+      readmeHtml.value = DOMPurify.sanitize(await marked.parse(decodeBase64Utf8(blob.contentBase64)))
+      break
+    } catch {
+      // No README at this path/branch.
+    }
+  }
+}
+
+async function viewBlob(p: string) {
+  const blob = await api.blob(params.owner, params.repo, refName.value, p)
+  selectedBlob.value = { path: p, text: decodeBase64Utf8(blob.contentBase64) }
+}
+
+function goUp() {
+  path.value = path.value.split('/').slice(0, -1).join('/')
+  loadFiles()
+}
+
+async function loadTab() {
+  try {
+    if (tab.value === 'commits') commits.value = await api.commits(params.owner, params.repo, refName.value)
+    if (tab.value === 'issues') issues.value = await api.listIssues(params.owner, params.repo)
+    if (tab.value === 'pulls') pulls.value = await api.listPulls(params.owner, params.repo)
+    if (tab.value === 'releases') releases.value = await api.listReleases(params.owner, params.repo)
+    if (tab.value === 'branches') tags.value = await api.tags(params.owner, params.repo)
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : 'Failed to load'
+  }
+}
+
+async function onUpload(event: Event) {
+  const file = (event.target as HTMLInputElement).files?.[0]
+  if (!file) return
+  try {
+    await api.uploadZip(params.owner, params.repo, file)
+    await loadFiles()
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : 'Upload failed'
+  }
+}
+
+async function createTag() {
+  await api.createTag(params.owner, params.repo, newTag.value, refName.value)
+  newTag.value = ''
+  tags.value = await api.tags(params.owner, params.repo)
+}
+
+async function createIssue() {
+  await api.createIssue(params.owner, params.repo, newIssue.value.title, newIssue.value.body)
+  newIssue.value = { title: '', body: '' }
+  issues.value = await api.listIssues(params.owner, params.repo)
+}
+
+async function createPull() {
+  await api.createPull(params.owner, params.repo, newPull.value)
+  newPull.value = { title: '', body: '', headBranch: '', baseBranch: '' }
+  pulls.value = await api.listPulls(params.owner, params.repo)
+}
+
+async function createRelease() {
+  await api.createRelease(params.owner, params.repo, newRelease.value)
+  newRelease.value = { tag: '', name: '', body: '' }
+  releases.value = await api.listReleases(params.owner, params.repo)
+}
+
+onMounted(async () => {
+  try {
+    repo.value = await api.getRepo(params.owner, params.repo)
+    refName.value = String(route.query.ref || repo.value.defaultBranch)
+    branches.value = await api.branches(params.owner, params.repo)
+    if (branches.value.length > 0) {
+      newPull.value.headBranch = branches.value[0].name
+      newPull.value.baseBranch = repo.value.defaultBranch
+    }
+    if (tab.value === 'files') await loadFiles()
+    await loadTab()
+    try {
+      serverStatus.value = await api.adminServer()
+    } catch {
+      // SSH port display is best-effort for non-admins.
+    }
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : 'Repository not found'
+  }
+})
+
+watch(() => route.query, (q) => {
+  tab.value = (q.tab as string) || 'files'
+  path.value = (q.path as string) || ''
+  if (q.ref) refName.value = q.ref as string
+  if (tab.value === 'files') loadFiles()
+  else loadTab()
+})
+</script>
