@@ -1,24 +1,27 @@
 import { createRouter, createWebHistory } from 'vue-router'
-import HomeView from './views/HomeView.vue'
-import LoginView from './views/LoginView.vue'
-import RegisterView from './views/RegisterView.vue'
-import RepoView from './views/RepoView.vue'
-import CreateRepoView from './views/CreateRepoView.vue'
-import SearchView from './views/SearchView.vue'
-import AdminView from './views/AdminView.vue'
-import AccountView from './views/AccountView.vue'
-import IssueDetailView from './views/IssueDetailView.vue'
-import PullDetailView from './views/PullDetailView.vue'
-import OrgsView from './views/OrgsView.vue'
-import OrgView from './views/OrgView.vue'
-import ActivityView from './views/ActivityView.vue'
+
+const HomeView = () => import('./views/HomeView.vue')
+const LoginView = () => import('./views/LoginView.vue')
+const RegisterView = () => import('./views/RegisterView.vue')
+const RepoView = () => import('./views/RepoView.vue')
+const RepositoriesView = () => import('./views/RepositoriesView.vue')
+const CreateRepoView = () => import('./views/CreateRepoView.vue')
+const SearchView = () => import('./views/SearchView.vue')
+const AdminView = () => import('./views/AdminView.vue')
+const AccountView = () => import('./views/AccountView.vue')
+const IssueDetailView = () => import('./views/IssueDetailView.vue')
+const PullDetailView = () => import('./views/PullDetailView.vue')
+const OrgsView = () => import('./views/OrgsView.vue')
+const OrgView = () => import('./views/OrgView.vue')
+const ActivityView = () => import('./views/ActivityView.vue')
 
 export const router = createRouter({
   history: createWebHistory(),
   routes: [
     { path: '/', name: 'home', component: HomeView },
-    { path: '/login', name: 'login', component: LoginView },
-    { path: '/register', name: 'register', component: RegisterView },
+    { path: '/repos', name: 'repositories', component: RepositoriesView },
+    { path: '/login', name: 'login', component: LoginView, meta: { bare: true } },
+    { path: '/register', name: 'register', component: RegisterView, meta: { bare: true } },
     { path: '/new', name: 'create-repo', component: CreateRepoView },
     { path: '/search', name: 'search', component: SearchView },
     { path: '/admin', name: 'admin', component: AdminView },
@@ -30,4 +33,12 @@ export const router = createRouter({
     { path: '/:owner/:repo/issues/:number', name: 'issue', component: IssueDetailView, props: true },
     { path: '/:owner/:repo/pulls/:number', name: 'pull', component: PullDetailView, props: true },
   ],
+  scrollBehavior(to, from, savedPosition) {
+    return savedPosition || { top: 0 }
+  },
+})
+
+router.afterEach((to) => {
+  const leaf = typeof to.name === 'string' ? to.name.replace(/-/g, ' ') : 'PocketGit'
+  document.title = leaf === 'home' ? 'PocketGit' : leaf.charAt(0).toUpperCase() + leaf.slice(1) + ' · PocketGit'
 })

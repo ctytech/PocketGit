@@ -2,15 +2,17 @@ package com.pocketgit.host.ui
 
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.os.Build
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.pocketgit.host.PocketGitApp
 import com.pocketgit.host.data.*
+import com.pocketgit.host.server.localIpAddress
 import com.pocketgit.host.service.PocketGitService
-import com.pocketgit.host.storage.StorageManager
+import com.pocketgit.host.storage.StorageUsage
+import com.pocketgit.host.storage.measureStorage
 import com.pocketgit.host.util.Security
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -23,13 +25,15 @@ data class ServerUiState(
     val sshPort: Int = SettingsKeys.DEFAULT_SSH_PORT,
     val role: String = "PRIMARY",
     val syncIntervalMinutes: Int = 5,
-    val safLabel: String? = null,
     val workingRoot: String = "",
     val lastSyncAt: Long? = null,
     val lastSyncOk: Boolean? = null,
+    val autoStart: Boolean = false,
+    val localUrl: String = "",
+    val primaryUrl: String = "",
 )
 
-data class PairingUiState(val url: String, val token: String, val expiresAt: Long)
+data class PairingUiState(val url: String, val token: String)
 
 class MainViewModel(private val context: Context) : ViewModel() {
     private val container = (context.applicationContext as PocketGitApp).container
@@ -64,6 +68,9 @@ class MainViewModel(private val context: Context) : ViewModel() {
     private val _lastInviteCode = MutableStateFlow<String?>(null)
     val lastInviteCode: StateFlow<String?> = _lastInviteCode.asStateFlow()
 
+    private val _storage = MutableStateFlow<StorageUsage?>(null)
+    val storage: StateFlow<StorageUsage?> = _storage.asStateFlow()
+
     init {
         viewModelScope.launch {
             container.server.running.collect {
@@ -75,6 +82,7 @@ class MainViewModel(private val context: Context) : ViewModel() {
 
     fun showMessage(text: String) { _message.value = text }
     fun clearMessage() { _message.value = null }
+    fun clearPairing() { _pairing.value = null }
 
     private fun refreshAll() {
         viewModelScope.launch {
@@ -86,17 +94,21 @@ class MainViewModel(private val context: Context) : ViewModel() {
 
     suspend fun refreshServerState() {
         val settings = container.db.settings()
+        val https = settings.httpsEnabled()
+        val httpPort = settings.httpPort()
         _server.value = ServerUiState(
             running = container.server.running.value,
-            httpPort = settings.httpPort(),
-            httpsEnabled = settings.httpsEnabled(),
+            httpPort = httpPort,
+            httpsEnabled = https,
             sshPort = settings.sshPort(),
             role = settings.serverRole().name,
             syncIntervalMinutes = settings.syncIntervalMinutes(),
-            safLabel = settings.get(StorageManager.KEY_SAF_LABEL),
             workingRoot = container.storage.workingRoot.absolutePath,
             lastSyncAt = settings.get(SettingsKeys.BACKUP_LAST_SYNC_AT)?.toLongOrNull(),
             lastSyncOk = settings.get(SettingsKeys.BACKUP_LAST_SYNC_OK)?.toBooleanStrictOrNull(),
+            autoStart = settings.get(SettingsKeys.AUTO_START)?.toBooleanStrictOrNull() ?: false,
+            localUrl = "${if (https) "https" else "http"}://${localIpAddress()}:$httpPort",
+            primaryUrl = settings.get(SettingsKeys.BACKUP_PRIMARY_URL).orEmpty(),
         )
         _logs.value = container.logBuffer.recent()
     }
@@ -107,7 +119,22 @@ class MainViewModel(private val context: Context) : ViewModel() {
             _users.value = container.db.users().all()
             _invites.value = container.db.invites().all()
             _peers.value = container.db.backupPeers().all()
+            refreshStorage()
         }
+    }
+
+    private fun refreshStorage() {
+        viewModelScope.launch(Dispatchers.IO) {
+            _storage.value = runCatching { measureStorage(container.storage, container.db) }.getOrNull()
+        }
+    }
+
+    private suspend fun ensurePrimary(): Boolean {
+        if (container.db.settings().serverRole() == ServerRole.REPLICA) {
+            showMessage("This device is a read-only replica. Make changes on the primary.")
+            return false
+        }
+        return true
     }
 
     fun createAdmin(username: String, password: String) {
@@ -116,27 +143,11 @@ class MainViewModel(private val context: Context) : ViewModel() {
                 container.auth.createAdmin(username, password)
                 container.db.settings().put(SettingEntity(SettingsKeys.SETUP_COMPLETE, "true"))
                 _setupComplete.value = true
-                showMessage("Admin account created. Pick a storage folder, then start the server.")
+                refreshLists()
+                showMessage("Admin account created. Start the server when you are ready.")
             } catch (e: Exception) {
                 showMessage(e.message ?: "Could not create admin account")
             }
-        }
-    }
-
-    fun setSafFolder(uri: Uri) {
-        viewModelScope.launch {
-            val label = uri.path?.substringAfterLast('/') ?: uri.toString()
-            container.storage.setSafFolder(uri, label)
-            refreshServerState()
-            showMessage("Storage folder set to $label")
-        }
-    }
-
-    fun clearSafFolder() {
-        viewModelScope.launch {
-            container.storage.clearSafFolder()
-            refreshServerState()
-            showMessage("SAF folder cleared; using app-private storage only")
         }
     }
 
@@ -152,35 +163,9 @@ class MainViewModel(private val context: Context) : ViewModel() {
         viewModelScope.launch { kotlinx.coroutines.delay(500); refreshServerState() }
     }
 
-    fun createRepo(name: String, description: String, visibility: String, initializeReadme: Boolean) {
-        viewModelScope.launch {
-            val admin = container.db.users().all().firstOrNull { it.role == UserRole.ADMIN } ?: return@launch
-            try {
-                container.git.createBare(admin.username, name, initializeReadme, admin.username, "${admin.username}@pocketgit.local")
-                val id = container.db.repos().insert(
-                    RepoEntity(ownerId = admin.id, name = name, description = description, visibility = runCatching { Visibility.valueOf(visibility.uppercase()) }.getOrDefault(Visibility.PUBLIC))
-                )
-                container.storage.mirrorRepo(admin.username, name)
-                refreshLists()
-                showMessage("Repository $name created (id $id)")
-            } catch (e: Exception) {
-                showMessage(e.message ?: "Could not create repository")
-            }
-        }
-    }
-
-    fun deleteRepo(repo: RepoEntity) {
-        viewModelScope.launch {
-            val owner = container.db.users().byId(repo.ownerId)?.username ?: return@launch
-            runCatching { container.git.delete(owner, repo.name) }
-            container.db.repos().delete(repo.id)
-            refreshLists()
-            showMessage("Repository ${repo.name} deleted")
-        }
-    }
-
     fun createInvite() {
         viewModelScope.launch {
+            if (!ensurePrimary()) return@launch
             val admin = container.db.users().all().firstOrNull { it.role == UserRole.ADMIN } ?: return@launch
             val (_, code) = container.auth.createInvite(admin.id)
             _lastInviteCode.value = code
@@ -191,6 +176,7 @@ class MainViewModel(private val context: Context) : ViewModel() {
 
     fun setUserEnabled(user: UserEntity, enabled: Boolean) {
         viewModelScope.launch {
+            if (!ensurePrimary()) return@launch
             container.db.users().update(user.copy(enabled = enabled))
             refreshLists()
         }
@@ -198,19 +184,33 @@ class MainViewModel(private val context: Context) : ViewModel() {
 
     fun generatePairing() {
         viewModelScope.launch {
+            if (!ensurePrimary()) return@launch
             val token = Security.randomToken(24)
-            val expiresAt = System.currentTimeMillis() + 30L * 24 * 60 * 60 * 1000
-            container.db.settings().put(SettingEntity(SettingsKeys.BACKUP_PAIRING_TOKEN, token))
-            container.db.settings().put(SettingEntity(SettingsKeys.BACKUP_PAIRING_TOKEN_HASH, Security.hashSecret(token)))
-            container.db.settings().put(SettingEntity(SettingsKeys.BACKUP_PAIRING_EXPIRES_AT, expiresAt.toString()))
-            container.db.backupPeers().insert(BackupPeerEntity(label = "Replica", url = "", tokenHash = Security.hashSecret(token)))
+            val sequence = container.db.backupPeers().all().size + 1
+            container.db.backupPeers().insert(
+                BackupPeerEntity(
+                    label = "Backup device $sequence", url = "",
+                    tokenHash = Security.hashSecret(token), token = token,
+                )
+            )
+            val settings = container.db.settings()
             _pairing.value = PairingUiState(
-                url = "${if (container.db.settings().httpsEnabled()) "https" else "http"}://${com.pocketgit.host.server.localIpAddress()}:${container.db.settings().httpPort()}",
+                url = "${if (settings.httpsEnabled()) "https" else "http"}://${localIpAddress()}:${settings.httpPort()}",
                 token = token,
-                expiresAt = expiresAt,
             )
             refreshLists()
-            showMessage("Pairing code generated")
+            showMessage("Pairing code generated. Scan it on the backup phone.")
+        }
+    }
+
+    /** Revoke one backup device. Its token stops working for snapshot, LFS and read-only git. */
+    fun revokePeer(peer: BackupPeerEntity) {
+        viewModelScope.launch {
+            if (!ensurePrimary()) return@launch
+            container.db.backupPeers().delete(peer.id)
+            if (_pairing.value?.token == peer.token) _pairing.value = null
+            refreshLists()
+            showMessage("Revoked ${peer.label}. That device can no longer sync.")
         }
     }
 
@@ -227,14 +227,14 @@ class MainViewModel(private val context: Context) : ViewModel() {
             container.db.settings().put(SettingEntity(SettingsKeys.SERVER_ROLE, ServerRole.REPLICA.name))
             _pairing.value = null
             refreshServerState()
-            showMessage("Paired as replica of $url. Syncing now…")
+            showMessage("Paired as replica of $cleanedUrl. Syncing now…")
             syncNow()
         }
     }
 
     fun syncNow() {
         // Blocking network/git I/O must not run on the Main dispatcher.
-        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+        viewModelScope.launch(Dispatchers.IO) {
             val url = container.db.settings().get(SettingsKeys.BACKUP_PRIMARY_URL)
             val token = container.db.settings().get(SettingsKeys.BACKUP_PRIMARY_TOKEN)
             if (url.isNullOrBlank() || token.isNullOrBlank()) {
@@ -261,7 +261,8 @@ class MainViewModel(private val context: Context) : ViewModel() {
     }
 
     fun promoteToPrimary() {
-        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (container.db.settings().serverRole() == ServerRole.PRIMARY) return@launch
             val oldUrl = container.db.settings().get(SettingsKeys.BACKUP_PRIMARY_URL)
             val token = container.db.settings().get(SettingsKeys.BACKUP_PRIMARY_TOKEN)
             if (!oldUrl.isNullOrBlank() && !token.isNullOrBlank()) {
@@ -271,35 +272,47 @@ class MainViewModel(private val context: Context) : ViewModel() {
             container.db.settings().put(SettingEntity(SettingsKeys.BACKUP_PRIMARY_URL, ""))
             container.db.settings().put(SettingEntity(SettingsKeys.BACKUP_PRIMARY_TOKEN, ""))
             refreshServerState()
-            showMessage("This device is now the primary. Generate a new pairing code for other replicas.")
+            showMessage("This device is now the primary. Generate a pairing code for its backups.")
         }
     }
 
-    fun updateSetting(key: String, value: String) {
+    fun saveNetworkSettings(httpPortText: String, sshPortText: String, httpsEnabled: Boolean) {
         viewModelScope.launch {
-            when (key) {
-                SettingsKeys.HTTP_PORT, SettingsKeys.SSH_PORT -> {
-                    val port = value.toIntOrNull()
-                    if (port == null || port !in 1..65535) {
-                        showMessage("Port must be a number between 1 and 65535")
-                        return@launch
-                    }
-                    val other = if (key == SettingsKeys.HTTP_PORT)
-                        container.db.settings().sshPort() else container.db.settings().httpPort()
-                    if (port == other) {
-                        showMessage("HTTP and SSH ports must differ")
-                        return@launch
-                    }
-                }
-                SettingsKeys.SYNC_INTERVAL_MINUTES -> {
-                    val minutes = value.toIntOrNull()
-                    if (minutes == null || minutes !in 1..1440) {
-                        showMessage("Sync interval must be 1-1440 minutes")
-                        return@launch
-                    }
-                }
+            val httpPort = httpPortText.toIntOrNull()
+            val sshPort = sshPortText.toIntOrNull()
+            if (httpPort == null || httpPort !in 1..65535 || sshPort == null || sshPort !in 1..65535) {
+                showMessage("Ports must be numbers between 1 and 65535")
+                return@launch
             }
-            container.db.settings().put(SettingEntity(key, value))
+            if (httpPort == sshPort) {
+                showMessage("HTTP and SSH ports must differ")
+                return@launch
+            }
+            val settings = container.db.settings()
+            settings.put(SettingEntity(SettingsKeys.HTTP_PORT, httpPort.toString()))
+            settings.put(SettingEntity(SettingsKeys.SSH_PORT, sshPort.toString()))
+            settings.put(SettingEntity(SettingsKeys.HTTPS_ENABLED, httpsEnabled.toString()))
+            refreshServerState()
+            showMessage("Network settings saved. Restart the server to apply them.")
+        }
+    }
+
+    fun updateSyncInterval(text: String) {
+        viewModelScope.launch {
+            val minutes = text.toIntOrNull()
+            if (minutes == null || minutes !in 1..1440) {
+                showMessage("Sync interval must be 1-1440 minutes")
+                return@launch
+            }
+            container.db.settings().put(SettingEntity(SettingsKeys.SYNC_INTERVAL_MINUTES, minutes.toString()))
+            refreshServerState()
+            showMessage("Sync interval saved")
+        }
+    }
+
+    fun setAutoStart(enabled: Boolean) {
+        viewModelScope.launch {
+            container.db.settings().put(SettingEntity(SettingsKeys.AUTO_START, enabled.toString()))
             refreshServerState()
         }
     }

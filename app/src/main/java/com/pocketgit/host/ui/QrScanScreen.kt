@@ -13,10 +13,15 @@ import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.background
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
@@ -65,7 +70,19 @@ fun QrScanScreen(onScanned: (url: String, token: String) -> Unit, onCancel: () -
         if (!hasPermission) permissionLauncher.launch(Manifest.permission.CAMERA)
     }
 
-    Scaffold(topBar = { TopAppBar(title = { Text("Scan pairing QR code") }, navigationIcon = { IconButton(onClick = onCancel) { Text("←") } }) }) { padding ->
+    Scaffold(
+        containerColor = Color.Black,
+        topBar = {
+            Row(
+                Modifier.fillMaxWidth().background(Paper).padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(onClick = onCancel) { Text("← BACK", color = Ink, fontWeight = FontWeight.Bold, fontSize = 12.sp) }
+                Spacer(Modifier.weight(1f))
+                Text("SCAN PAIRING CODE", style = MaterialTheme.typography.labelMedium, color = Ink)
+            }
+        },
+    ) { padding ->
         if (!hasPermission) {
             Text(
                 cameraError ?: "Requesting camera permission…",

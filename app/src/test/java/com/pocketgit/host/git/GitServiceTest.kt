@@ -203,4 +203,16 @@ class GitServiceTest {
             git.commitArchive(owner, repo, zipBytes, isTarGz = false, message = "bad", authorName = "alice", authorEmail = "alice@test.local")
         }
     }
+
+    @Test fun `archiveZip exports the selected tree as a zip`() {
+        val (owner, repo) = initRepo()
+        git.commitFiles(owner, repo, mapOf("src/App.kt" to "fun main() {}".toByteArray()), "add app", "alice", "alice@test.local")
+        val zip = git.archiveZip(owner, repo, "main")
+        val names = java.util.zip.ZipInputStream(zip.inputStream()).use { input ->
+            generateSequence { input.nextEntry }.map { it.name }.toList()
+        }
+        assertTrue("README.md" in names)
+        assertTrue("src/App.kt" in names)
+        assertThrows(GitException::class.java) { git.archiveZip(owner, repo, "no-such-ref") }
+    }
 }

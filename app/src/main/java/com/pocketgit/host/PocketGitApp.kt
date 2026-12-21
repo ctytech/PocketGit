@@ -6,6 +6,7 @@ import com.pocketgit.host.auth.AuthService
 import com.pocketgit.host.backup.SyncEngine
 import com.pocketgit.host.data.*
 import com.pocketgit.host.git.GitService
+import com.pocketgit.host.lfs.LfsStore
 import com.pocketgit.host.server.*
 import com.pocketgit.host.storage.StorageManager
 import java.io.File
@@ -14,16 +15,17 @@ import java.io.File
 class AppContainer(val context: Context) {
     val db: PocketGitDatabase = PocketGitDatabase.get(context)
     val git: GitService = GitService(File(context.filesDir, "repos"))
-    val storage: StorageManager = StorageManager(context, db.settings())
+    val storage: StorageManager = StorageManager(context)
+    val lfs: LfsStore = LfsStore(storage.lfsRoot, db.lfsObjects())
     val auth: AuthService = AuthService(
         db.users(), db.invites(), db.sessions(), db.tokens(), db.sshKeys(), db.repos(), db.collaborators(),
         db.orgMembers(), db.teamMembers(), db.teamRepos(),
     )
     val webhooks: WebhookService = WebhookService(db.webhooks())
-    val sync: SyncEngine = SyncEngine(db, git, storage.assetsRoot)
+    val sync: SyncEngine = SyncEngine(db, git, storage.assetsRoot, storage.lfsRoot)
     val logBuffer: LogBuffer = LogBuffer()
 
-    val services: ServerServices = ServerServices(context, db, git, auth, storage, sync, webhooks, logBuffer)
+    val services: ServerServices = ServerServices(context, db, git, auth, storage, lfs, sync, webhooks, logBuffer)
     private val pushHandler = PushHandler(services)
 
     val sshServer: PocketGitSshServer = PocketGitSshServer(

@@ -1,141 +1,84 @@
 package com.pocketgit.host.storage
 
 import android.content.Context
-import android.net.Uri
-import android.provider.DocumentsContract
-import androidx.documentfile.provider.DocumentFile
-import com.pocketgit.host.data.SettingsDao
+import android.os.StatFs
+import com.pocketgit.host.data.LfsObjectEntity
+import com.pocketgit.host.data.PocketGitDatabase
+import com.pocketgit.host.data.RepoEntity
 import java.io.File
-import java.io.IOException
 
 /**
- * Two-tier storage (see ARCHITECTURE.md):
- *  - working store: app-private filesDir/repos (JGit needs real File paths)
- *  - SAF folder: user-picked shared folder, mirrored to/from the working store
- *    via DocumentFile copies. Mirroring is best-effort and never fails a git op.
+ * PocketGit keeps all hosted bytes in its app-private working store:
+ *
+ *   filesDir/repos           bare git repositories (JGit needs real paths)
+ *   filesDir/release-assets  uploaded release assets
+ *   filesDir/lfs             Git LFS objects, sharded by repo id
+ *
+ * The old "SAF folder mirror" was removed in v1.2: it was a best-effort,
+ * never-restored copy that could go stale and gave a false sense of safety.
+ * Replica pairing (and the web ZIP download) are the supported copies.
  */
-class StorageManager(
-    private val context: Context,
-    private val settings: SettingsDao,
-) {
+class StorageManager(private val context: Context) {
     val workingRoot: File = File(context.filesDir, "repos").apply { mkdirs() }
     val assetsRoot: File = File(context.filesDir, "release-assets").apply { mkdirs() }
+    val lfsRoot: File = File(context.filesDir, "lfs").apply { mkdirs() }
 
-    companion object {
-        const val KEY_SAF_URI = "storage.saf_uri"
-        const val KEY_SAF_LABEL = "storage.saf_label"
-    }
-
-    suspend fun safUri(): Uri? {
-        val raw = settings.get(KEY_SAF_URI) ?: return null
-        return runCatching { Uri.parse(raw) }.getOrNull()
-    }
-
-    suspend fun safLabel(): String? = settings.get(KEY_SAF_LABEL)
-
-    suspend fun setSafFolder(uri: Uri, label: String) {
-        try {
-            context.contentResolver.takePersistableUriPermission(
-                uri,
-                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
-            )
-        } catch (_: SecurityException) {
-            // Persistable permission may not be grantable in some contexts; the
-            // grant still works for the current process. Mirror attempts will
-            // report failure in the GUI rather than crashing.
-        }
-        settings.put(com.pocketgit.host.data.SettingEntity(KEY_SAF_URI, uri.toString()))
-        settings.put(com.pocketgit.host.data.SettingEntity(KEY_SAF_LABEL, label))
-    }
-
-    suspend fun clearSafFolder() {
-        settings.put(com.pocketgit.host.data.SettingEntity(KEY_SAF_URI, ""))
-        settings.put(com.pocketgit.host.data.SettingEntity(KEY_SAF_LABEL, ""))
-    }
-
-    private suspend fun safRoot(): DocumentFile? {
-        val uri = safUri() ?: return null
-        return DocumentFile.fromTreeUri(context, uri)
-    }
-
-    /**
-     * Mirrors a bare repo directory into the SAF folder at
-     * `<saf>/<owner>/<repo>.git`. Returns true on success, false when no SAF
-     * folder is set or the copy fails (never throws).
-     */
-    suspend fun mirrorRepo(owner: String, repo: String): Boolean = runCatching {
-        val root = safRoot() ?: return false
-        val src = File(workingRoot, "$owner/$repo.git")
-        if (!src.isDirectory) return false
-        val ownerDir = ensureDir(root, owner)
-        val destDir = ensureDir(ownerDir, "$repo.git")
-        copyTree(src, destDir)
-        true
-    }.getOrDefault(false)
-
-    suspend fun mirrorFile(relativePath: String, source: File): Boolean = runCatching {
-        val root = safRoot() ?: return false
-        val parts = relativePath.split('/').filter { it.isNotEmpty() }
-        var dir = root
-        for (part in parts.dropLast(1)) dir = ensureDir(dir, part)
-        val name = parts.last()
-        val existing = dir.findFile(name)
-        if (existing != null && existing.exists()) existing.delete()
-        val dest = dir.createFile("application/octet-stream", name) ?: return false
-        context.contentResolver.openOutputStream(dest.uri)?.use { out ->
-            source.inputStream().use { it.copyTo(out) }
-        } ?: return false
-        true
-    }.getOrDefault(false)
-
-    /** Copies SAF `<owner>/<repo>.git` back into the working store if missing. */
-    suspend fun restoreRepoFromSaf(owner: String, repo: String): Boolean = runCatching {
-        val root = safRoot() ?: return false
-        val dest = File(workingRoot, "$owner/$repo.git")
-        if (dest.exists()) return false
-        val srcDir = root.findFile(owner)?.findFile("$repo.git") ?: return false
-        dest.parentFile?.mkdirs()
-        dest.mkdirs()
-        copyDocumentTree(srcDir, dest)
-        true
-    }.getOrDefault(false)
-
-    private fun ensureDir(parent: DocumentFile, name: String): DocumentFile {
-        val existing = parent.findFile(name)
-        if (existing != null && existing.isDirectory) return existing
-        return parent.createDirectory(name) ?: throw IOException("Cannot create SAF directory $name")
-    }
-
-    private fun copyTree(src: File, dest: DocumentFile) {
-        for (child in src.listFiles().orEmpty()) {
-            if (child.isDirectory) {
-                copyTree(child, ensureDir(dest, child.name))
-            } else {
-                val existing = dest.findFile(child.name)
-                if (existing != null && existing.exists()) existing.delete()
-                val fileDoc = dest.createFile("application/octet-stream", child.name)
-                    ?: throw IOException("Cannot create SAF file ${child.name}")
-                context.contentResolver.openOutputStream(fileDoc.uri)?.use { out ->
-                    child.inputStream().use { it.copyTo(out) }
-                } ?: throw IOException("Cannot open SAF file ${child.name} for writing")
-            }
-        }
-    }
-
-    private fun copyDocumentTree(src: DocumentFile, dest: File) {
-        for (child in src.listFiles()) {
-            if (child.isDirectory) {
-                val sub = File(dest, child.name).apply { mkdirs() }
-                copyDocumentTree(child, sub)
-            } else {
-                context.contentResolver.openInputStream(child.uri)?.use { input ->
-                    File(dest, child.name).outputStream().use { input.copyTo(it) }
-                }
-            }
-        }
-    }
+    fun freeBytes(): Long = runCatching { StatFs(context.filesDir.path).availableBytes }.getOrDefault(0L)
 
     fun workingPath(owner: String, repo: String): String =
         File(workingRoot, "$owner/$repo.git").absolutePath
+}
 
+data class RepoUsage(
+    val repoId: Long,
+    val owner: String,
+    val name: String,
+    val gitBytes: Long,
+    val lfsCount: Int,
+    val lfsBytes: Long,
+)
+
+data class StorageUsage(
+    val repoCount: Int,
+    val gitBytes: Long,
+    val lfsCount: Int,
+    val lfsBytes: Long,
+    val assetsBytes: Long,
+    val freeBytes: Long,
+    val repos: List<RepoUsage>,
+)
+
+fun File.directoryBytes(): Long = walkTopDown().filter { it.isFile }.sumOf { it.length() }
+
+/**
+ * Measures the local store for the phone storage dashboard. Runs file walks
+ * and small Room queries; call it from Dispatchers.IO.
+ */
+suspend fun measureStorage(storage: StorageManager, db: PocketGitDatabase): StorageUsage {
+    val repos = db.repos().all()
+    val lfs = db.lfsObjects().all().groupBy { it.repoId }
+    val usages = repos.map { repo: RepoEntity ->
+        val owner = if (repo.ownerOrgId != null) db.orgs().byId(repo.ownerOrgId)?.name.orEmpty()
+        else db.users().byId(repo.ownerId)?.username.orEmpty()
+        val dir = File(storage.workingRoot, "$owner/${repo.name}.git")
+        val objects: List<LfsObjectEntity> = lfs[repo.id].orEmpty()
+        RepoUsage(
+            repoId = repo.id,
+            owner = owner,
+            name = repo.name,
+            gitBytes = if (dir.isDirectory) dir.directoryBytes() else 0L,
+            lfsCount = objects.size,
+            lfsBytes = objects.sumOf { it.size },
+        )
+    }.sortedByDescending { it.gitBytes + it.lfsBytes }
+    val assetsBytes = storage.assetsRoot.listFiles()?.sumOf { if (it.isDirectory) it.directoryBytes() else it.length() } ?: 0L
+    return StorageUsage(
+        repoCount = repos.size,
+        gitBytes = usages.sumOf { it.gitBytes },
+        lfsCount = lfs.values.sumOf { it.size },
+        lfsBytes = lfs.values.sumOf { list -> list.sumOf { it.size } },
+        assetsBytes = assetsBytes,
+        freeBytes = storage.freeBytes(),
+        repos = usages,
+    )
 }

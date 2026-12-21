@@ -15,6 +15,7 @@ The script is additive: every object name gets a unique suffix so it can be
 re-run against the same server. It exits non-zero on the first failure.
 """
 import hashlib
+import base64
 import hmac
 import io
 import json
@@ -118,7 +119,9 @@ anon = Client()
 admin = Client()
 bob = Client()
 
-check(anon.req("GET", "/health").json().get("ok") is True, "health endpoint")
+health = anon.req("GET", "/health").json()
+check(health.get("ok") is True and health.get("role") in ("PRIMARY", "REPLICA"), "health endpoint includes site role")
+check(health.get("sshPort") is not None and "serverName" in health, "health exposes connection basics")
 
 # --- auth: login / me / invite / register --------------------------------
 me = login(admin, ADMIN, ADMIN_PASSWORD)
@@ -269,6 +272,75 @@ check("sha" in r.json(), "zip archive uploaded")
 check(admin.req("GET", "/repos/%s/%s/blob?ref=main&path=from-upload.txt" % (ADMIN, pub)).status_code == 200,
       "uploaded archive file visible on main")
 
+# --- repo ZIP export -------------------------------------------------------
+r = admin.req("GET", "/repos/%s/%s/archive?ref=main" % (ADMIN, pub))
+check(r.headers.get("content-type", "").startswith("application/zip"), "repo archive is a zip")
+with zipfile.ZipFile(io.BytesIO(r.content)) as zf:
+    check("README.md" in zf.namelist() and "from-upload.txt" in zf.namelist(), "repo archive contains tree files")
+
+# --- Git LFS batch protocol -------------------------------------------------
+lfs_bytes = b"PocketGit LFS e2e object\n" + STAMP.encode()
+lfs_oid = hashlib.sha256(lfs_bytes).hexdigest()
+lfs_base = "%s/%s/%s.git/info/lfs" % (BASE, ADMIN, priv)
+lfs_headers = {"Accept": "application/vnd.git-lfs+json", "Content-Type": "application/vnd.git-lfs+json"}
+lfs_noauth = requests.post(lfs_base + "/objects/batch", headers=lfs_headers,
+                           json={"operation": "upload", "objects": [{"oid": lfs_oid, "size": len(lfs_bytes)}]})
+check(lfs_noauth.status_code == 401 and "LFS-Authenticate" in lfs_noauth.headers,
+      "LFS batch requires authentication")
+lfs_batch = requests.post(lfs_base + "/objects/batch", headers=lfs_headers, auth=(ADMIN, ADMIN_PASSWORD),
+                          json={"operation": "upload", "objects": [{"oid": lfs_oid, "size": len(lfs_bytes)}]}).json()
+lfs_action = lfs_batch["objects"][0].get("actions", {}).get("upload", {})
+check(lfs_action.get("href"), "LFS upload action returned")
+up = requests.put(lfs_action["href"], data=lfs_bytes, auth=(ADMIN, ADMIN_PASSWORD))
+check(up.status_code == 200, "LFS object uploaded")
+again = requests.post(lfs_base + "/objects/batch", headers=lfs_headers, auth=(ADMIN, ADMIN_PASSWORD),
+                      json={"operation": "upload", "objects": [{"oid": lfs_oid, "size": len(lfs_bytes)}]}).json()
+check("actions" not in again["objects"][0], "LFS upload is idempotent for an existing object")
+download = requests.post(lfs_base + "/objects/batch", headers=lfs_headers, auth=(ADMIN, ADMIN_PASSWORD),
+                         json={"operation": "download", "objects": [{"oid": lfs_oid, "size": len(lfs_bytes)}]}).json()
+dl = requests.get(download["objects"][0]["actions"]["download"]["href"], auth=(ADMIN, ADMIN_PASSWORD))
+check(dl.status_code == 200 and dl.content == lfs_bytes, "LFS object downloads with matching bytes")
+bad_oid = "0" * 64
+bad = requests.post(lfs_base + "/objects/batch", headers=lfs_headers, auth=(ADMIN, ADMIN_PASSWORD),
+                    json={"operation": "upload", "objects": [{"oid": bad_oid, "size": len(lfs_bytes)}]}).json()
+bad_action = bad["objects"][0].get("actions", {}).get("upload", {})
+if bad_action.get("href"):
+    bad_up = requests.put(bad_action["href"], data=lfs_bytes, auth=(ADMIN, ADMIN_PASSWORD))
+    check(bad_up.status_code == 422, "LFS content hash mismatch rejected")
+check(admin.req("GET", "/repos/%s/%s/lfs" % (ADMIN, priv)).json()["totalBytes"] >= len(lfs_bytes),
+      "LFS inventory reports stored object")
+
+# Also upload the same object to the public repo whose pointer we are about to
+# commit, and confirm that public download batches work without credentials.
+pub_lfs_base = "%s/%s/%s.git/info/lfs" % (BASE, ADMIN, pub)
+pub_batch = requests.post(pub_lfs_base + "/objects/batch", headers=lfs_headers,
+                          json={"operation": "upload", "objects": [{"oid": lfs_oid, "size": len(lfs_bytes)}]})
+check(pub_batch.status_code == 401, "public LFS upload still requires authentication")
+pub_upload = requests.post(pub_lfs_base + "/objects/batch", headers=lfs_headers, auth=(ADMIN, ADMIN_PASSWORD),
+                           json={"operation": "upload", "objects": [{"oid": lfs_oid, "size": len(lfs_bytes)}]}).json()
+pub_action = pub_upload["objects"][0].get("actions", {}).get("upload", {})
+if pub_action.get("href"):
+    check(requests.put(pub_action["href"], data=lfs_bytes, auth=(ADMIN, ADMIN_PASSWORD)).status_code == 200,
+          "public repo LFS object uploaded")
+pub_download = requests.post(pub_lfs_base + "/objects/batch", headers=lfs_headers,
+                             json={"operation": "download", "objects": [{"oid": lfs_oid, "size": len(lfs_bytes)}]})
+check(pub_download.status_code == 200 and pub_download.json()["objects"][0].get("actions", {}).get("download"),
+      "public LFS downloads require no auth")
+
+# Commit a Git LFS pointer file (the client-side git-lfs filter is not needed
+# to exercise the server protocol).
+git(["-C", wt, "pull", "-q", "--rebase", "origin", "main"])
+pointer = "version https://git-lfs.github.com/spec/v1\noid sha256:%s\nsize %d\n" % (lfs_oid, len(lfs_bytes))
+with open(os.path.join(wt, ".gitattributes"), "w", encoding="utf-8") as f:
+    f.write("*.bin filter=lfs diff=lfs merge=lfs -text\n")
+with open(os.path.join(wt, "lfs-demo.bin"), "w", encoding="utf-8") as f:
+    f.write(pointer)
+git(["-C", wt, "add", ".gitattributes", "lfs-demo.bin"])
+git(["-C", wt, "-c", "user.name=E2E", "-c", "user.email=e2e@example.com", "commit", "-q", "-m", "add LFS pointer"])
+git(["-C", wt, "push", "-q", "origin", "main"])
+lfs_pointer_blob = admin.req("GET", "/repos/%s/%s/blob?ref=main&path=lfs-demo.bin" % (ADMIN, pub)).json()["contentBase64"]
+check(b"git-lfs.github.com/spec/v1" in base64.b64decode(lfs_pointer_blob), "LFS pointer file committed to repo")
+
 # --- search --------------------------------------------------------------
 found = admin.req("GET", "/search?q=%s&type=repos" % pub).json()["repos"]
 check(any(x["name"] == pub for x in found), "repo search finds repo")
@@ -355,6 +427,9 @@ check(w["watching"] is True, "watch repo")
 act = bob.req("GET", "/activity").json()
 kinds = {a["kind"] for a in act}
 check({"PR_MERGED", "FORKED"} <= kinds, "activity feed contains fork/PR events")
+following = bob.req("GET", "/activity?scope=following").json()
+check(len(following) > 0 and all(a["repo"] == "%s/%s" % (ADMIN, pub) for a in following),
+      "Following activity is filtered to followed repositories")
 
 # --- organizations and teams ---------------------------------------------
 org = "org" + STAMP
@@ -403,6 +478,12 @@ token = r["token"]
 check(r["url"].startswith("http://") and r["url"].endswith(":18081"), "pairing url is reachable LAN url")
 snap = anon.req("GET", "/backup/v1/snapshot", headers={"Authorization": "Bearer " + token})
 check(snap.status_code == 200 and "users" in snap.json(), "snapshot fetch with backup token")
+snap_json = snap.json()
+check(any(o["oid"] == lfs_oid and o["repoId"] == priv_repo["id"] for o in snap_json.get("lfsObjects", [])),
+      "snapshot includes Git LFS metadata")
+lfs_backup = anon.req("GET", "/backup/v1/lfs/%d/%s" % (priv_repo["id"], lfs_oid),
+                     headers={"Authorization": "Bearer " + token})
+check(lfs_backup.content == lfs_bytes, "backup token downloads LFS object bytes")
 check(anon.req("GET", "/backup/v1/snapshot", expect=(401,)).status_code == 401, "snapshot without token rejected")
 # The same pairing token must be a read-only credential for git HTTP.
 git(["clone", "-q", with_creds(ADMIN, priv, "backup", token), os.path.join(TMP, "priv-backup")])
@@ -418,6 +499,29 @@ peers = admin.req("GET", "/admin/backup").json()
 check(any(p["url"] == "http://10.0.2.16:18081" and p["lastSyncAt"] for p in peers),
       "replica URL recorded on primary for push notifications")
 
+# The pairing token is a read-only credential for LFS downloads too.
+lfs_pair = requests.post(lfs_base + "/objects/batch", headers={**lfs_headers, "Authorization": "Bearer " + token},
+                         json={"operation": "download", "objects": [{"oid": lfs_oid, "size": len(lfs_bytes)}]}).json()
+check(lfs_pair["objects"][0].get("actions", {}).get("download"), "pairing token can read LFS objects")
+
+# Revoking one backup device invalidates its token everywhere, immediately.
+revive_token = admin.req("POST", "/admin/backup/pairing", json_body={}, expect=(201,)).json()["token"]
+other_token = admin.req("POST", "/admin/backup/pairing", json_body={}, expect=(201,)).json()["token"]
+revive_url = "http://10.0.2.16:18081/revoke-" + STAMP
+anon.req("GET", "/backup/v1/snapshot", headers={"Authorization": "Bearer " + revive_token, "X-PocketGit-Replica-Url": revive_url})
+peers = admin.req("GET", "/admin/backup").json()
+revive_peer = next(p for p in peers if p["url"] == revive_url)
+admin.req("DELETE", "/admin/backup/peers/%d" % revive_peer["id"], expect=(204,))
+check(not any(p["id"] == revive_peer["id"] for p in admin.req("GET", "/admin/backup").json()),
+      "revoked backup device removed from list")
+check(anon.req("GET", "/backup/v1/snapshot", headers={"Authorization": "Bearer " + revive_token}, expect=(401,)).status_code == 401,
+      "revoked pairing token can no longer read snapshots")
+check(anon.req("GET", "/backup/v1/status", headers={"Authorization": "Bearer " + other_token}).status_code == 200,
+      "revoking one device leaves other pairing tokens valid")
+p = git(["clone", "-q", with_creds(ADMIN, priv, "backup", revive_token), os.path.join(TMP, "revoked-clone")], check_rc=False)
+check(p.returncode != 0, "revoked pairing token cannot clone private repo")
+admin.req("DELETE", "/admin/backup/peers/999999999", expect=(404,))
+
 # --- server settings validation ------------------------------------------
 check(admin.req("PATCH", "/admin/server", json_body={"httpPort": 0}, expect=(400,)).status_code == 400,
       "invalid http port rejected")
@@ -425,6 +529,9 @@ check(admin.req("PATCH", "/admin/server", json_body={"httpPort": 18081, "sshPort
                 expect=(400,)).status_code == 400, "equal http/ssh ports rejected")
 check(admin.req("PATCH", "/admin/server", json_body={"syncIntervalMinutes": 0}, expect=(400,)).status_code == 400,
       "invalid sync interval rejected")
+srv = admin.req("GET", "/admin/server").json()
+check("safFolder" not in srv and srv.get("storage", {}).get("repoCount", -1) >= 0,
+      "server status uses the app-private storage model")
 
 # --- user disable / enable -------------------------------------------------
 users = admin.req("GET", "/admin/users").json()

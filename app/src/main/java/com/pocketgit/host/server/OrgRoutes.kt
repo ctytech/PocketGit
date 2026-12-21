@@ -86,7 +86,6 @@ fun Route.orgRoutes(s: ServerServices) {
                     visibility = runCatching { Visibility.valueOf(body.visibility.uppercase()) }.getOrDefault(Visibility.PUBLIC),
                 )
                 val id = s.db.repos().insert(repo)
-                runCatching { s.storage.mirrorRepo(org.name, body.name) }
                 call.respond(HttpStatusCode.Created, s.repoDto(repo.copy(id = id), org.name, user))
             }
 

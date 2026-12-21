@@ -1,396 +1,214 @@
 <template>
-  <div v-if="error" class="error">{{ error }}</div>
-  <template v-else-if="repo">
-    <h1>{{ repo.ownerUsername }}/{{ repo.name }}</h1>
-    <p>
-      <span class="badge" :class="{ private: repo.visibility === 'PRIVATE' }">{{ repo.visibility.toLowerCase() }}</span>
-      <span v-if="repo.description"> {{ repo.description }}</span>
-    </p>
-    <p class="muted">Clone: <code>http://&lt;server&gt;/{{ repo.ownerUsername }}/{{ repo.name }}.git</code></p>
-    <p class="muted">Default branch: {{ repo.defaultBranch }}</p>
-    <p v-if="repo.forkParent" class="muted">Fork of <router-link :to="`/${repo.forkParent}`">{{ repo.forkParent }}</router-link></p>
-    <div class="row">
-      <button class="secondary" @click="toggleStar">{{ repo.starred ? '★ Starred' : '☆ Star' }} ({{ repo.starCount || 0 }})</button>
-      <button class="secondary" @click="toggleWatch">{{ repo.watching ? 'Watching' : 'Watch' }}</button>
-      <button class="secondary" @click="doFork">Fork</button>
-      <button v-if="repo.forkOfId" class="secondary" @click="doSyncFork">Sync upstream</button>
+  <div>
+    <div v-if="loading" class="loading">Loading repository</div>
+    <div v-else-if="error" class="card">
+      <h2>Repository not found</h2>
+      <p class="muted" style="margin-top: 6px">{{ error }}</p>
+      <div class="form-actions"><router-link class="btn secondary" :to="{ name: 'repositories' }">All repositories</router-link></div>
     </div>
+    <template v-else-if="repo">
+      <nav class="breadcrumbs" aria-label="Breadcrumb">
+        <router-link :to="{ name: 'repositories' }">Repositories</router-link><span>/</span><span>{{ owner }}</span><span>/</span><span>{{ repoName }}</span>
+      </nav>
 
-    <nav class="tabs">
-      <router-link :to="{ name: 'repo', params, query: { tab: 'files' } }">Files</router-link>
-      <router-link :to="{ name: 'repo', params, query: { tab: 'commits' } }">Commits</router-link>
-      <router-link :to="{ name: 'repo', params, query: { tab: 'branches' } }">Branches</router-link>
-      <router-link :to="{ name: 'repo', params, query: { tab: 'issues' } }">Issues</router-link>
-      <router-link :to="{ name: 'repo', params, query: { tab: 'pulls' } }">Pull requests</router-link>
-      <router-link :to="{ name: 'repo', params, query: { tab: 'releases' } }">Releases</router-link>
-    </nav>
-    <div v-if="tabError" class="error">{{ tabError }}</div>
-
-    <div v-if="tab === 'files'">
-      <div class="row">
-        <select v-model="refName" @change="loadFiles">
-          <option v-for="b in branches" :key="b.name" :value="b.name">{{ b.name }}</option>
-        </select>
-        <button class="secondary" v-if="path" @click="goUp">.. up</button>
-        <span class="muted">{{ path || '/' }}</span>
-        <label class="muted" style="margin-left: auto">Upload zip/tar.gz
-          <input type="file" accept=".zip,.tar.gz,.tgz" style="width: auto" @change="onUpload" />
-        </label>
-      </div>
-      <table v-if="entries.length">
-        <tbody>
-          <tr v-for="entry in entries" :key="entry.path">
-            <td>{{ entry.isDirectory ? '📁' : '📄' }}</td>
-            <td>
-              <router-link v-if="entry.isDirectory" :to="{ name: 'repo', params, query: { tab: 'files', ref: refName, path: entry.path } }">{{ entry.name }}</router-link>
-              <a v-else href="#" @click.prevent="viewBlob(entry.path)">{{ entry.name }}</a>
-            </td>
-            <td class="muted">{{ entry.size }}</td>
-            <td class="muted"><code>{{ entry.sha.slice(0, 7) }}</code></td>
-          </tr>
-        </tbody>
-      </table>
-      <p v-else-if="!filesError" class="muted">Empty directory.</p>
-      <p v-if="filesError" class="muted">{{ filesError }}</p>
-      <div v-if="selectedBlob">
-        <h3>{{ selectedBlob.path }}</h3>
-        <pre>{{ selectedBlob.text }}</pre>
-      </div>
-      <div v-if="readmeHtml" class="card markdown-body" v-html="readmeHtml"></div>
-    </div>
-
-    <div v-else-if="tab === 'commits'">
-      <table>
-        <tbody>
-          <tr v-for="commit in commits" :key="commit.sha">
-            <td><code>{{ commit.shortSha }}</code></td>
-            <td>{{ commit.shortMessage }}</td>
-            <td class="muted">{{ commit.authorName }} · {{ formatDate(commit.authorTime) }}</td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
-
-    <div v-else-if="tab === 'branches'">
-      <ul>
-        <li v-for="b in branches" :key="b.name"><code>{{ b.name }}</code> <span class="muted">{{ b.sha.slice(0, 7) }}</span></li>
-      </ul>
-      <h3>Tags</h3>
-      <ul>
-        <li v-for="t in tags" :key="t.name"><code>{{ t.name }}</code> <span class="muted">{{ t.sha.slice(0, 7) }}</span></li>
-      </ul>
-      <form class="row" @submit.prevent="createTag">
-        <input v-model="newTag" placeholder="v1.0.0" />
-        <button type="submit">Create tag at {{ refName }}</button>
-      </form>
-    </div>
-
-    <div v-else-if="tab === 'issues'">
-      <form @submit.prevent="createIssue" class="card">
-        <label>Title</label>
-        <input v-model="newIssue.title" />
-        <label>Body</label>
-        <textarea v-model="newIssue.body" rows="4"></textarea>
-        <button type="submit" style="margin-top: 0.5rem">Create issue</button>
-      </form>
-      <div v-for="issue in issues" :key="issue.id" class="card">
-        <router-link :to="{ name: 'issue', params: { ...params, number: String(issue.number) } }">
-          #{{ issue.number }} {{ issue.title }}
-        </router-link>
-        <span class="badge">{{ issue.state.toLowerCase() }}</span>
-        <p class="muted">by {{ issue.authorUsername }} · {{ formatDate(issue.createdAt) }}</p>
-      </div>
-    </div>
-
-    <div v-else-if="tab === 'pulls'">
-      <form @submit.prevent="createPull" class="card">
-        <label>Title</label>
-        <input v-model="newPull.title" />
-        <label>Body</label>
-        <textarea v-model="newPull.body" rows="3"></textarea>
-        <div class="row">
-          <label>From (head repository)</label>
-          <select v-model="headSource" @change="onHeadSourceChange">
-            <option value="self">This repository</option>
-            <option v-for="fork in forks" :key="fork.id" :value="String(fork.id)">{{ fork.ownerUsername }}/{{ fork.name }} (fork)</option>
-          </select>
-          <label>Branch</label>
-          <select v-model="newPull.headBranch"><option v-for="b in headBranches" :key="b.name" :value="b.name">{{ b.name }}</option></select>
-          <label>Into (base)</label>
-          <select v-model="newPull.baseBranch"><option v-for="b in branches" :key="b.name" :value="b.name">{{ b.name }}</option></select>
+      <header class="repo-hero glass">
+        <div class="repo-hero-main">
+          <div class="repo-identity">
+            <span class="repo-mark"><AppIcon name="repos" :size="22" /></span>
+            <div>
+              <p class="eyebrow">{{ repo.ownerOrgId ? 'Organization repository' : 'Repository' }}</p>
+              <h1 class="repo-title">{{ owner }}<span class="owner-divider">/</span>{{ repoName }}</h1>
+            </div>
+          </div>
+          <p v-if="repo.description" class="lede">{{ repo.description }}</p>
+          <div class="repo-chips">
+            <span class="badge" :class="repo.visibility === 'PRIVATE' ? 'private' : ''"><AppIcon :name="repo.visibility === 'PRIVATE' ? 'lock' : 'globe'" :size="11" /> {{ repo.visibility.toLowerCase() }}</span>
+            <span class="badge accent"><AppIcon name="branch" :size="11" /> {{ repo.defaultBranch }}</span>
+            <span class="badge">Updated {{ timeAgo(repo.updatedAt) }}</span>
+            <router-link v-if="repo.forkParent" class="badge accent" :to="'/' + repo.forkParent">fork of {{ repo.forkParent }}</router-link>
+          </div>
         </div>
-        <button type="submit" style="margin-top: 0.5rem">Create pull request</button>
-      </form>
-      <form v-if="repo.forkParent" @submit.prevent="createUpstreamPull" class="card">
-        <h3>Open a pull request to upstream ({{ repo.forkParent }})</h3>
-        <label>Title</label>
-        <input v-model="upstreamPull.title" />
-        <label>Body</label>
-        <textarea v-model="upstreamPull.body" rows="3"></textarea>
-        <div class="row">
-          <label>From (this fork)</label>
-          <select v-model="upstreamPull.headBranch"><option v-for="b in branches" :key="b.name" :value="b.name">{{ b.name }}</option></select>
-          <label>Into (upstream)</label>
-          <select v-model="upstreamPull.baseBranch"><option v-for="b in upstreamBranches" :key="b.name" :value="b.name">{{ b.name }}</option></select>
+        <div class="repo-actions">
+          <button class="btn secondary small" :class="{ 'is-on': repo.starred }" type="button" @click="toggleStar">
+            <AppIcon name="star" :size="15" /> {{ repo.starred ? 'Starred' : 'Star' }} <span class="count">{{ repo.starCount || 0 }}</span>
+          </button>
+          <button class="btn secondary small" :class="{ 'is-on': repo.watching }" type="button" :title="'Follow puts this repository in your Following activity'" @click="toggleFollow">
+            <AppIcon name="eye" :size="15" /> {{ repo.watching ? 'Following' : 'Follow' }}
+          </button>
+          <button class="btn secondary small" type="button" @click="doFork"><AppIcon name="fork" :size="15" /> Fork</button>
+          <button v-if="repo.forkOfId" class="btn secondary small" type="button" :disabled="syncing" @click="syncUpstream">{{ syncing ? 'Syncing…' : 'Sync upstream' }}</button>
         </div>
-        <button type="submit" style="margin-top: 0.5rem">Create pull request to upstream</button>
-      </form>
-      <div v-for="pr in pulls" :key="pr.id" class="card">
-        <router-link :to="{ name: 'pull', params: { ...params, number: String(pr.number) } }">
-          #{{ pr.number }} {{ pr.title }}
-        </router-link>
-        <span class="badge">{{ pr.state.toLowerCase() }}</span>
-        <p class="muted">{{ pr.headOwner && pr.headRepo ? `${pr.headOwner}/${pr.headRepo}:` : '' }}{{ pr.headBranch }} → {{ pr.baseBranch }} · by {{ pr.authorUsername }}</p>
-      </div>
-    </div>
+      </header>
 
-    <div v-else-if="tab === 'releases'">
-      <form @submit.prevent="createRelease" class="card">
-        <label>Tag</label>
-        <input v-model="newRelease.tag" placeholder="v1.0.0" />
-        <label>Name</label>
-        <input v-model="newRelease.name" />
-        <label>Body</label>
-        <textarea v-model="newRelease.body" rows="3"></textarea>
-        <button type="submit" style="margin-top: 0.5rem">Create release</button>
-      </form>
-      <div v-for="release in releases" :key="release.id" class="card">
-        <strong>{{ release.name }}</strong> <code>{{ release.tag }}</code>
-        <p>{{ release.body }}</p>
-        <p class="muted">{{ formatDate(release.createdAt) }}</p>
+      <div class="repo-layout">
+        <div class="repo-main">
+          <nav class="tabs" aria-label="Repository sections">
+            <router-link v-for="item in tabs" :key="item.id" class="tab" :class="{ active: tab === item.id }" :to="tabTo(item.id)">
+              <AppIcon :name="item.icon" :size="15" /> {{ item.label }}
+            </router-link>
+          </nav>
+          <component :is="activeComponent" v-bind="tabProps" />
+        </div>
+
+        <aside class="repo-side">
+          <section class="card">
+            <p class="eyebrow">Clone</p>
+            <h3 style="margin-top: 5px">Bring it to your machine</h3>
+            <div class="clone-line">
+              <code>{{ httpClone }}</code>
+              <button class="icon-btn" type="button" aria-label="Copy HTTPS clone URL" title="Copy HTTPS clone URL" @click="copyClone(httpClone)"><AppIcon name="copy" :size="15" /></button>
+            </div>
+            <details class="clone-more">
+              <summary>SSH clone URL</summary>
+              <div class="clone-line"><code>{{ sshClone }}</code><button class="icon-btn" type="button" aria-label="Copy SSH clone URL" @click="copyClone(sshClone)"><AppIcon name="copy" :size="15" /></button></div>
+            </details>
+            <p class="small-text faint" style="margin-top: 10px">HTTPS needs your password or a <router-link :to="{ name: 'account' }">personal access token</router-link>.</p>
+          </section>
+
+          <section class="card">
+            <p class="eyebrow">Repository data</p>
+            <div class="side-data">
+              <div class="data-pair"><span>Default branch</span><strong>{{ repo.defaultBranch }}</strong></div>
+              <div class="data-pair"><span>Visibility</span><strong>{{ repo.visibility.toLowerCase() }}</strong></div>
+              <div class="data-pair"><span>Created</span><strong>{{ timeAgo(repo.createdAt) }}</strong></div>
+              <div class="data-pair"><span>Last update</span><strong>{{ timeAgo(repo.updatedAt) }}</strong></div>
+            </div>
+          </section>
+
+          <section class="card quiet-card">
+            <p class="eyebrow">Keep a copy</p>
+            <p class="small-text muted" style="margin-top: 6px">Download a ZIP of <strong>{{ downloadRef }}</strong> or pair a backup phone from the host console.</p>
+            <a class="btn secondary small block" style="margin-top: 11px" :href="downloadUrl"><AppIcon name="download" :size="14" /> Download ZIP</a>
+          </section>
+        </aside>
       </div>
-    </div>
-  </template>
+    </template>
+  </div>
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
-import DOMPurify from 'dompurify'
-import { marked } from 'marked'
-import { api, decodeBase64Utf8, formatDate, type Commit, type FileEntry, type Issue, type PullRequest, type Release, type Repo } from '../api'
+import { computed, defineAsyncComponent, onMounted, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { api, type Repo } from '../api'
+import { currentUser } from '../auth'
+import { siteInfo } from '../site'
+import { timeAgo } from '../format'
+import { copyText } from '../clipboard'
+import { toast, toastError } from '../toast'
+import AppIcon from '../components/AppIcon.vue'
 
 const route = useRoute()
-const params = { owner: String(route.params.owner), repo: String(route.params.repo) }
-const tab = ref((route.query.tab as string) || 'files')
-const refName = ref('')
-const path = ref((route.query.path as string) || '')
+const router = useRouter()
+const owner = computed(() => String(route.params.owner))
+const repoName = computed(() => String(route.params.repo))
 const repo = ref<Repo | null>(null)
-const entries = ref<FileEntry[]>([])
-const commits = ref<Commit[]>([])
 const branches = ref<Array<{ name: string; sha: string }>>([])
-const tags = ref<Array<{ name: string; sha: string }>>([])
-const issues = ref<Issue[]>([])
-const pulls = ref<PullRequest[]>([])
-const releases = ref<Release[]>([])
-const selectedBlob = ref<{ path: string; text: string } | null>(null)
-const readmeHtml = ref('')
+const loading = ref(true)
 const error = ref('')
-const tabError = ref('')
-const filesError = ref('')
-const serverStatus = ref<{ sshPort: number }>({ sshPort: 2222 })
-const newTag = ref('')
-const newIssue = ref({ title: '', body: '' })
-const newPull = ref({ title: '', body: '', headBranch: '', baseBranch: '' })
-const newRelease = ref({ tag: '', name: '', body: '' })
-const forks = ref<Repo[]>([])
-const headSource = ref<string>('self')
-const headBranches = ref<Array<{ name: string; sha: string }>>([])
-const upstreamBranches = ref<Array<{ name: string; sha: string }>>([])
-const upstreamPull = ref({ title: '', body: '', headBranch: '', baseBranch: '' })
-const actionMessage = ref('')
+const syncing = ref(false)
 
-async function loadFiles() {
-  selectedBlob.value = null
-  readmeHtml.value = ''
-  filesError.value = ''
+const tabs = [
+  { id: 'files', label: 'Files', icon: 'file' },
+  { id: 'commits', label: 'Commits', icon: 'commit' },
+  { id: 'branches', label: 'Branches', icon: 'branch' },
+  { id: 'issues', label: 'Issues', icon: 'issue' },
+  { id: 'pulls', label: 'Pull requests', icon: 'pull' },
+  { id: 'releases', label: 'Releases', icon: 'release' },
+  { id: 'lfs', label: 'Large files', icon: 'download' },
+  { id: 'settings', label: 'Settings', icon: 'sliders' },
+]
+const validTab = new Set(tabs.map((t) => t.id))
+const tab = computed(() => { const value = typeof route.query.tab === 'string' ? route.query.tab : 'files'; return validTab.has(value) ? value : 'files' })
+
+const tabComponents = {
+  files: defineAsyncComponent(() => import('../components/repo/RepoFilesTab.vue')),
+  commits: defineAsyncComponent(() => import('../components/repo/RepoCommitsTab.vue')),
+  branches: defineAsyncComponent(() => import('../components/repo/RepoBranchesTab.vue')),
+  issues: defineAsyncComponent(() => import('../components/repo/RepoIssuesTab.vue')),
+  pulls: defineAsyncComponent(() => import('../components/repo/RepoPullsTab.vue')),
+  releases: defineAsyncComponent(() => import('../components/repo/RepoReleasesTab.vue')),
+  lfs: defineAsyncComponent(() => import('../components/repo/RepoLfsTab.vue')),
+  settings: defineAsyncComponent(() => import('../components/repo/RepoSettingsTab.vue')),
+}
+const activeComponent = computed<any>(() => tabComponents[tab.value as keyof typeof tabComponents])
+
+const tabProps = computed<Record<string, unknown>>(() => {
+  const base: Record<string, unknown> = { owner: owner.value, repoName: repoName.value }
+  if (['files', 'commits', 'branches', 'pulls'].includes(tab.value) && repo.value) base.repo = repo.value
+  if (['files', 'branches', 'pulls'].includes(tab.value)) base.branches = branches.value
+  if (tab.value === 'settings' && repo.value) base.repo = repo.value
+  base.onChanged = refreshMeta
+  return base
+})
+
+const downloadRef = computed(() => (typeof route.query.ref === 'string' && route.query.ref) || repo.value?.defaultBranch || 'main')
+const downloadUrl = computed(() => api.archiveUrl(owner.value, repoName.value, downloadRef.value))
+const httpClone = computed(() => window.location.origin + '/' + owner.value + '/' + repoName.value + '.git')
+const sshClone = computed(() => 'ssh://git@' + window.location.hostname + ':' + (siteInfo.value?.sshPort || 2222) + '/' + owner.value + '/' + repoName.value + '.git')
+
+function tabTo(id: string) {
+  return { name: 'repo' as const, params: { owner: owner.value, repo: repoName.value }, query: { ...route.query, tab: id } }
+}
+
+async function load() {
+  loading.value = true; error.value = ''
   try {
-    entries.value = await api.tree(params.owner, params.repo, refName.value, path.value)
-  } catch {
-    // Empty repositories have no commits/refs yet: keep the repo page
-    // usable instead of replacing it with a 404 error page.
-    entries.value = []
-    filesError.value = 'This repository has no commits yet. Push a branch or upload an archive to get started.'
-    return
-  }
-  for (const candidate of ['README.md', 'README', 'readme.md']) {
-    try {
-      const blob = await api.blob(params.owner, params.repo, refName.value, candidate)
-      readmeHtml.value = DOMPurify.sanitize(await marked.parse(decodeBase64Utf8(blob.contentBase64)))
-      break
-    } catch {
-      // No README at this path/branch.
-    }
-  }
+    const [r, b] = await Promise.all([
+      api.getRepo(owner.value, repoName.value),
+      api.branches(owner.value, repoName.value).catch(() => [] as Array<{ name: string; sha: string }>),
+    ])
+    repo.value = r; branches.value = b
+  } catch (e) { error.value = e instanceof Error ? e.message : 'Could not load repository' }
+  finally { loading.value = false }
 }
 
-async function viewBlob(p: string) {
-  const blob = await api.blob(params.owner, params.repo, refName.value, p)
-  selectedBlob.value = { path: p, text: decodeBase64Utf8(blob.contentBase64) }
-}
-
-function goUp() {
-  path.value = path.value.split('/').slice(0, -1).join('/')
-  loadFiles()
-}
-
-async function loadTab() {
+async function refreshMeta() {
   try {
-    tabError.value = ''
-    if (tab.value === 'commits') commits.value = await api.commits(params.owner, params.repo, refName.value)
-    if (tab.value === 'issues') issues.value = await api.listIssues(params.owner, params.repo)
-    if (tab.value === 'pulls') pulls.value = await api.listPulls(params.owner, params.repo)
-    if (tab.value === 'releases') releases.value = await api.listReleases(params.owner, params.repo)
-    if (tab.value === 'branches') tags.value = await api.tags(params.owner, params.repo)
-  } catch (e) {
-    tabError.value = e instanceof Error ? e.message : 'Failed to load'
-  }
-}
-
-async function onUpload(event: Event) {
-  const file = (event.target as HTMLInputElement).files?.[0]
-  if (!file) return
-  try {
-    await api.uploadZip(params.owner, params.repo, file)
-    await loadFiles()
-  } catch (e) {
-    error.value = e instanceof Error ? e.message : 'Upload failed'
-  }
-}
-
-async function createTag() {
-  await api.createTag(params.owner, params.repo, newTag.value, refName.value)
-  newTag.value = ''
-  tags.value = await api.tags(params.owner, params.repo)
-}
-
-async function createIssue() {
-  await api.createIssue(params.owner, params.repo, newIssue.value.title, newIssue.value.body)
-  newIssue.value = { title: '', body: '' }
-  issues.value = await api.listIssues(params.owner, params.repo)
+    repo.value = await api.getRepo(owner.value, repoName.value)
+    branches.value = await api.branches(owner.value, repoName.value).catch(() => branches.value)
+  } catch { /* keep current state */ }
 }
 
 async function toggleStar() {
   if (!repo.value) return
+  if (!currentUser.value) { toast('Log in to star a repository'); return }
   try {
-    const status = repo.value.starred ? await api.unstar(params.owner, params.repo) : await api.star(params.owner, params.repo)
-    repo.value = { ...repo.value, starred: status.starred, starCount: status.count }
-  } catch (e) { actionMessage.value = e instanceof Error ? e.message : 'Star failed'; error.value = actionMessage.value }
+    const s = repo.value.starred ? await api.unstar(owner.value, repoName.value) : await api.star(owner.value, repoName.value)
+    repo.value = { ...repo.value, starred: s.starred, starCount: s.count }
+  } catch (e) { toastError(e, 'Could not update star') }
 }
 
-async function toggleWatch() {
+async function toggleFollow() {
   if (!repo.value) return
+  if (!currentUser.value) { toast('Log in to follow a repository'); return }
   try {
-    const status = repo.value.watching ? await api.unwatch(params.owner, params.repo) : await api.watch(params.owner, params.repo)
-    repo.value = { ...repo.value, watching: status.watching }
-  } catch (e) { error.value = e instanceof Error ? e.message : 'Watch failed' }
+    const s = repo.value.watching ? await api.unwatch(owner.value, repoName.value) : await api.watch(owner.value, repoName.value)
+    repo.value = { ...repo.value, watching: s.watching }
+    toast(s.watching ? 'Following — it now appears in the Following activity view' : 'Unfollowed')
+  } catch (e) { toastError(e, 'Could not update follow') }
 }
 
 async function doFork() {
   try {
-    const { fork } = await api.forkRepo(params.owner, params.repo)
-    window.location.href = `/${fork.ownerUsername}/${fork.name}`
-  } catch (e) { error.value = e instanceof Error ? e.message : 'Fork failed' }
+    const { fork } = await api.forkRepo(owner.value, repoName.value)
+    await router.push('/' + fork.ownerUsername + '/' + fork.name)
+  } catch (e) { toastError(e, 'Could not fork repository') }
 }
 
-async function doSyncFork() {
+async function syncUpstream() {
+  syncing.value = true
   try {
-    const result = await api.syncFork(params.owner, params.repo)
-    actionMessage.value = `Synced upstream branches: ${result.syncedBranches.join(', ') || 'none'}`
-    error.value = ''
-    if (tab.value === 'files') await loadFiles()
-    branches.value = await api.branches(params.owner, params.repo)
-  } catch (e) { error.value = e instanceof Error ? e.message : 'Sync failed' }
+    const result = await api.syncFork(owner.value, repoName.value)
+    toast('Synced upstream branches: ' + (result.syncedBranches.join(', ') || 'none'), 'success')
+    await refreshMeta()
+  } catch (e) { toastError(e, 'Could not sync upstream') }
+  finally { syncing.value = false }
 }
 
-async function onHeadSourceChange() {
-  if (headSource.value === 'self') {
-    headBranches.value = branches.value
-    newPull.value.headBranch = branches.value[0]?.name ?? ''
-    return
-  }
-  const fork = forks.value.find((f) => String(f.id) === headSource.value)
-  if (!fork) return
-  try {
-    headBranches.value = await api.branches(fork.ownerUsername, fork.name)
-    newPull.value.headBranch = headBranches.value[0]?.name ?? ''
-  } catch (e) { error.value = e instanceof Error ? e.message : 'Failed to load fork branches' }
+async function copyClone(text: string) {
+  const ok = await copyText(text)
+  toast(ok ? 'Clone URL copied' : 'Could not copy — select the text manually', ok ? 'success' : 'error')
 }
 
-async function createPull() {
-  const body: Parameters<typeof api.createPull>[2] = { ...newPull.value }
-  if (headSource.value !== 'self') {
-    const fork = forks.value.find((f) => String(f.id) === headSource.value)
-    if (!fork) { error.value = 'Select a head repository'; return }
-    body.headOwner = fork.ownerUsername
-    body.headRepo = fork.name
-  }
-  try {
-    await api.createPull(params.owner, params.repo, body)
-    newPull.value = { title: '', body: '', headBranch: '', baseBranch: '' }
-    pulls.value = await api.listPulls(params.owner, params.repo)
-  } catch (e) { error.value = e instanceof Error ? e.message : 'Could not create pull request' }
-}
-
-async function createUpstreamPull() {
-  if (!repo.value?.forkParent) return
-  const [parentOwner, parentRepo] = repo.value.forkParent.split('/')
-  try {
-    await api.createPull(parentOwner, parentRepo, {
-      ...upstreamPull.value, headOwner: params.owner, headRepo: params.repo,
-    })
-    window.location.href = `/${parentOwner}/${parentRepo}?tab=pulls`
-  } catch (e) { error.value = e instanceof Error ? e.message : 'Could not create pull request to upstream' }
-}
-
-async function createRelease() {
-  await api.createRelease(params.owner, params.repo, newRelease.value)
-  newRelease.value = { tag: '', name: '', body: '' }
-  releases.value = await api.listReleases(params.owner, params.repo)
-}
-
-onMounted(async () => {
-  try {
-    repo.value = await api.getRepo(params.owner, params.repo)
-    refName.value = String(route.query.ref || repo.value.defaultBranch)
-    branches.value = await api.branches(params.owner, params.repo)
-    headBranches.value = branches.value
-    if (branches.value.length > 0) {
-      newPull.value.headBranch = branches.value[0].name
-      newPull.value.baseBranch = repo.value.defaultBranch
-      upstreamPull.value.headBranch = branches.value[0].name
-    }
-    try {
-      forks.value = (await api.listRepos(params.owner)).filter((r) => r.forkOfId === repo.value?.id)
-    } catch {
-      forks.value = []
-    }
-    if (repo.value.forkParent) {
-      const [parentOwner, parentRepo] = repo.value.forkParent.split('/')
-      try {
-        upstreamBranches.value = await api.branches(parentOwner, parentRepo)
-        upstreamPull.value.baseBranch = upstreamBranches.value[0]?.name ?? ''
-      } catch {
-        upstreamBranches.value = []
-      }
-    }
-    if (tab.value === 'files') await loadFiles()
-    await loadTab()
-    try {
-      serverStatus.value = await api.adminServer()
-    } catch {
-      // SSH port display is best-effort for non-admins.
-    }
-  } catch (e) {
-    error.value = e instanceof Error ? e.message : 'Repository not found'
-  }
-})
-
-watch(() => route.query, (q) => {
-  tab.value = (q.tab as string) || 'files'
-  path.value = (q.path as string) || ''
-  if (q.ref) refName.value = q.ref as string
-  if (tab.value === 'files') loadFiles()
-  else loadTab()
-})
+onMounted(load)
 </script>

@@ -15,6 +15,7 @@ class SnapshotRoundTripTest {
             issues = listOf(IssueEntity(id = 9, repoId = 3, number = 1, authorId = 7, title = "Bug", body = "broken")),
             pullRequests = listOf(PullRequestEntity(id = 4, repoId = 3, number = 1, authorId = 7, title = "PR", headBranch = "feature", baseBranch = "main")),
             webhooks = listOf(WebhookEntity(id = 5, repoId = 3, url = "http://example.test/hook", secret = "s3cr3t")),
+            lfsObjects = listOf(LfsObjectEntity(repoId = 3, oid = "a".repeat(64), size = 42)),
         )
         val json = SnapshotJson.encodeToString(snapshot)
         val decoded = SnapshotJson.decodeFromString<SnapshotDto>(json)

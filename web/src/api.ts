@@ -1,5 +1,5 @@
 // PocketGit REST API client. Session cookie auth (credentials: include).
-// API contract: see ../API.md
+// Contract: API.md
 
 export interface User {
   id: number
@@ -28,177 +28,82 @@ export interface Repo {
   updatedAt: number
 }
 
-export interface Org {
-  id: number
-  name: string
-  description: string
-  createdAt: number
-  role?: string | null
-}
-
-export interface OrgMember {
-  userId: number
-  username: string
-  role: string
-}
-
-export interface Team {
-  id: number
-  orgId: number
-  name: string
-  description: string
-  createdAt: number
-}
-
-export interface TeamMember {
-  userId: number
-  username: string
-}
-
-export interface TeamRepo {
-  repoId: number
-  owner: string
-  name: string
-  access: string
-}
-
+export interface Org { id: number; name: string; description: string; createdAt: number; role?: string | null }
+export interface OrgMember { userId: number; username: string; role: string }
+export interface Team { id: number; orgId: number; name: string; description: string; createdAt: number }
+export interface TeamMember { userId: number; username: string }
+export interface TeamRepo { repoId: number; owner: string; name: string; access: string }
 export interface Activity {
-  id: number
-  repoId: number
-  repo: string
-  actorUsername: string
-  kind: string
-  summary: string
-  createdAt: number
+  id: number; repoId: number; repo: string; actorUsername: string; kind: string; summary: string; createdAt: number
 }
-
-export interface FileEntry {
-  name: string
-  path: string
-  isDirectory: boolean
-  size: number
-  sha: string
-}
-
+export interface FileEntry { name: string; path: string; isDirectory: boolean; size: number; sha: string }
 export interface Commit {
-  sha: string
-  shortSha: string
-  message: string
-  shortMessage: string
-  authorName: string
-  authorEmail: string
-  authorTime: number
-  parentShas: string[]
+  sha: string; shortSha: string; message: string; shortMessage: string
+  authorName: string; authorEmail: string; authorTime: number; parentShas: string[]
 }
-
 export interface Issue {
-  id: number
-  repoId: number
-  number: number
-  authorId: number
-  authorUsername: string
-  title: string
-  body: string
-  state: 'OPEN' | 'CLOSED'
-  createdAt: number
-  updatedAt: number
+  id: number; repoId: number; number: number; authorId: number; authorUsername: string
+  title: string; body: string; state: 'OPEN' | 'CLOSED'; createdAt: number; updatedAt: number
 }
-
-export interface Comment {
-  id: number
-  authorId: number
-  authorUsername: string
-  body: string
-  createdAt: number
-}
-
+export interface Comment { id: number; authorId: number; authorUsername: string; body: string; createdAt: number }
 export interface PullRequest {
-  id: number
-  repoId: number
-  number: number
-  authorId: number
-  authorUsername: string
-  title: string
-  body: string
-  headBranch: string
-  baseBranch: string
-  headRepoId?: number | null
-  headOwner?: string | null
-  headRepo?: string | null
-  state: 'OPEN' | 'MERGED' | 'CLOSED'
-  mergedSha: string | null
-  createdAt: number
-  updatedAt: number
+  id: number; repoId: number; number: number; authorId: number; authorUsername: string
+  title: string; body: string; headBranch: string; baseBranch: string
+  headRepoId?: number | null; headOwner?: string | null; headRepo?: string | null
+  state: 'OPEN' | 'MERGED' | 'CLOSED'; mergedSha: string | null; createdAt: number; updatedAt: number
 }
+export interface Release { id: number; repoId: number; tag: string; name: string; body: string; createdAt: number }
+export interface ReleaseAsset { id: number; filename: string; sizeBytes: number; createdAt: number }
+export interface LfsObject { oid: string; size: number; createdAt: number }
+export interface LfsStatus { objects: LfsObject[]; totalBytes: number; limitBytes: number }
+export interface WebhookInfo { id: number; repoId: number; url: string; events: string; enabled: boolean; createdAt: number }
+export interface Collaborator { userId: number; username: string; role: string }
 
-export interface Release {
-  id: number
-  repoId: number
-  tag: string
-  name: string
-  body: string
-  createdAt: number
+export interface StorageStats {
+  repoCount: number; gitBytes: number; lfsCount: number; lfsBytes: number; assetsBytes: number; freeBytes: number
 }
-
-export interface ReleaseAsset {
-  id: number
-  filename: string
-  sizeBytes: number
-  createdAt: number
-}
-
 export interface ServerStatus {
-  running: boolean
-  httpPort: number
-  httpsEnabled: boolean
-  sshPort: number
-  serverRole: string
-  syncIntervalMinutes: number
-  storagePath: string
-  safFolder: string | null
-  version: string
-  localUrl: string
+  running: boolean; httpPort: number; httpsEnabled: boolean; sshPort: number
+  serverRole: string; syncIntervalMinutes: number; storagePath: string
+  version: string; localUrl: string; storage?: StorageStats | null
 }
-
-export interface TokenInfo {
-  id: number
-  name: string
-  prefix: string
-  createdAt: number
-  lastUsedAt: number | null
+export interface HealthInfo {
+  ok: boolean; version: string; serverName: string; role: 'PRIMARY' | 'REPLICA'
+  httpPort: number; sshPort: number; httpsEnabled: boolean
 }
-
-export interface SshKeyInfo {
-  id: number
-  title: string
-  publicKey: string
-  fingerprint: string
-  createdAt: number
-}
+export interface TokenInfo { id: number; name: string; prefix: string; createdAt: number; lastUsedAt: number | null }
+export interface SshKeyInfo { id: number; title: string; publicKey: string; fingerprint: string; createdAt: number }
+export interface BackupPeer { id: number; label: string; url: string; pairedAt: number; lastSyncAt: number | null; lastSyncOk: boolean | null }
+export interface PairingInfo { url: string; token: string }
+export interface InviteInfo { id: number; createdBy: number; createdAt: number; expiresAt: number; usedBy: number | null }
 
 export class ApiError extends Error {
-  constructor(public status: number, message: string) {
-    super(message)
-  }
+  constructor(public status: number, message: string) { super(message) }
 }
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const res = await fetch(`/api/v1${path}`, {
-    credentials: 'include',
-    headers: { 'Content-Type': 'application/json', ...(init.headers || {}) },
-    ...init,
-  })
+  const headers = new Headers(init.headers)
+  if (init.body && !(init.body instanceof FormData) && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json')
+  }
+  const res = await fetch(`/api/v1${path}`, { credentials: 'include', ...init, headers })
   if (res.status === 204) return undefined as T
   const text = await res.text()
-  const body = text ? JSON.parse(text) : undefined
+  let body: unknown = undefined
+  if (text) {
+    try { body = JSON.parse(text) } catch { body = text }
+  }
   if (!res.ok) {
-    throw new ApiError(res.status, body?.error || `HTTP ${res.status}`)
+    const message = typeof body === 'object' && body !== null && 'error' in body
+      ? String((body as { error?: unknown }).error || `HTTP ${res.status}`)
+      : `HTTP ${res.status}`
+    throw new ApiError(res.status, message)
   }
   return body as T
 }
 
 export const api = {
-  health: () => request<{ ok: boolean; version: string }>('/health'),
+  health: () => request<HealthInfo>('/health'),
   login: (username: string, password: string) =>
     request<User>('/auth/login', { method: 'POST', body: JSON.stringify({ username, password }) }),
   logout: () => request<void>('/auth/logout', { method: 'POST' }),
@@ -210,8 +115,9 @@ export const api = {
   getRepo: (owner: string, repo: string) => request<Repo>(`/repos/${owner}/${repo}`),
   createRepo: (body: { name: string; description: string; visibility: string; initializeReadme: boolean }) =>
     request<Repo>('/repos', { method: 'POST', body: JSON.stringify(body) }),
-  deleteRepo: (owner: string, repo: string) =>
-    request<void>(`/repos/${owner}/${repo}`, { method: 'DELETE' }),
+  updateRepo: (owner: string, repo: string, body: { description?: string; visibility?: string }) =>
+    request<void>(`/repos/${owner}/${repo}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  deleteRepo: (owner: string, repo: string) => request<void>(`/repos/${owner}/${repo}`, { method: 'DELETE' }),
 
   tree: (owner: string, repo: string, ref: string, path = '') =>
     request<FileEntry[]>(`/repos/${owner}/${repo}/tree?ref=${encodeURIComponent(ref)}&path=${encodeURIComponent(path)}`),
@@ -220,9 +126,7 @@ export const api = {
       `/repos/${owner}/${repo}/blob?ref=${encodeURIComponent(ref)}&path=${encodeURIComponent(path)}`,
     ),
   commits: (owner: string, repo: string, ref: string, path?: string) =>
-    request<Commit[]>(
-      `/repos/${owner}/${repo}/commits?ref=${encodeURIComponent(ref)}${path ? `&path=${encodeURIComponent(path)}` : ''}`,
-    ),
+    request<Commit[]>(`/repos/${owner}/${repo}/commits?ref=${encodeURIComponent(ref)}${path ? `&path=${encodeURIComponent(path)}` : ''}`),
   commit: (owner: string, repo: string, sha: string) => request<Commit>(`/repos/${owner}/${repo}/commits/${sha}`),
   diff: (owner: string, repo: string, from: string, to: string) =>
     request<Array<{ path: string; oldPath: string | null; newPath: string | null; changeType: string; patch: string }>>(
@@ -232,6 +136,9 @@ export const api = {
   tags: (owner: string, repo: string) => request<Array<{ name: string; sha: string }>>(`/repos/${owner}/${repo}/tags`),
   createTag: (owner: string, repo: string, name: string, ref: string) =>
     request<{ name: string; sha: string }>(`/repos/${owner}/${repo}/tags`, { method: 'POST', body: JSON.stringify({ name, ref }) }),
+  lfsStatus: (owner: string, repo: string) => request<LfsStatus>(`/repos/${owner}/${repo}/lfs`),
+  archiveUrl: (owner: string, repo: string, ref: string) =>
+    `/api/v1/repos/${owner}/${repo}/archive?ref=${encodeURIComponent(ref)}`,
 
   listIssues: (owner: string, repo: string, state = 'all') =>
     request<Issue[]>(`/repos/${owner}/${repo}/issues?state=${state}`),
@@ -249,10 +156,11 @@ export const api = {
   getPull: (owner: string, repo: string, number: number) => request<PullRequest>(`/repos/${owner}/${repo}/pulls/${number}`),
   createPull: (owner: string, repo: string, body: { title: string; body: string; headBranch: string; baseBranch: string; headOwner?: string; headRepo?: string }) =>
     request<PullRequest>(`/repos/${owner}/${repo}/pulls`, { method: 'POST', body: JSON.stringify(body) }),
-  pullComments: (owner: string, repo: string, number: number) =>
-    request<Comment[]>(`/repos/${owner}/${repo}/pulls/${number}/comments`),
+  pullComments: (owner: string, repo: string, number: number) => request<Comment[]>(`/repos/${owner}/${repo}/pulls/${number}/comments`),
   addPullComment: (owner: string, repo: string, number: number, body: string) =>
-    request<Comment>(`/repos/${owner}/${repo}/pulls/${number}/comments`, { method: 'POST', body: JSON.stringify({ body }) }),
+    request<Comment>(`/repos/${owner}/${repo}/pulls/${number}/comments`, { method: 'POST', body: JSON.stringify(body) }),
+  updatePull: (owner: string, repo: string, number: number, body: object) =>
+    request<void>(`/repos/${owner}/${repo}/pulls/${number}`, { method: 'PATCH', body: JSON.stringify(body) }),
   mergePull: (owner: string, repo: string, number: number) =>
     request<{ merged: boolean; sha: string }>(`/repos/${owner}/${repo}/pulls/${number}/merge`, { method: 'POST', body: '{}' }),
   pullDiff: (owner: string, repo: string, number: number) =>
@@ -269,7 +177,17 @@ export const api = {
   watch: (owner: string, repo: string) => request<{ watching: boolean }>(`/repos/${owner}/${repo}/watch`, { method: 'POST', body: '{}' }),
   unwatch: (owner: string, repo: string) => request<{ watching: boolean }>(`/repos/${owner}/${repo}/watch`, { method: 'DELETE' }),
 
-  // Organizations & teams
+  listCollaborators: (owner: string, repo: string) => request<Collaborator[]>(`/repos/${owner}/${repo}/collaborators`),
+  setCollaborator: (owner: string, repo: string, username: string, role: string) =>
+    request<Collaborator>(`/repos/${owner}/${repo}/collaborators/${encodeURIComponent(username)}`, { method: 'PUT', body: JSON.stringify({ role }) }),
+  removeCollaborator: (owner: string, repo: string, username: string) =>
+    request<void>(`/repos/${owner}/${repo}/collaborators/${encodeURIComponent(username)}`, { method: 'DELETE' }),
+  listWebhooks: (owner: string, repo: string) => request<WebhookInfo[]>(`/repos/${owner}/${repo}/webhooks`),
+  createWebhook: (owner: string, repo: string, body: { url: string; events: string[]; secret: string }) =>
+    request<WebhookInfo>(`/repos/${owner}/${repo}/webhooks`, { method: 'POST', body: JSON.stringify(body) }),
+  deleteWebhook: (owner: string, repo: string, id: number) =>
+    request<void>(`/repos/${owner}/${repo}/webhooks/${id}`, { method: 'DELETE' }),
+
   listOrgs: () => request<Org[]>('/orgs'),
   createOrg: (body: { name: string; description: string }) => request<Org>('/orgs', { method: 'POST', body: JSON.stringify(body) }),
   getOrg: (name: string) => request<Org>(`/orgs/${encodeURIComponent(name)}`),
@@ -284,8 +202,7 @@ export const api = {
   createTeam: (org: string, body: { name: string; description: string }) =>
     request<Team>(`/orgs/${encodeURIComponent(org)}/teams`, { method: 'POST', body: JSON.stringify(body) }),
   getTeam: (org: string, teamId: number) => request<Team>(`/orgs/${encodeURIComponent(org)}/teams/${teamId}`),
-  deleteTeam: (org: string, teamId: number) =>
-    request<void>(`/orgs/${encodeURIComponent(org)}/teams/${teamId}`, { method: 'DELETE' }),
+  deleteTeam: (org: string, teamId: number) => request<void>(`/orgs/${encodeURIComponent(org)}/teams/${teamId}`, { method: 'DELETE' }),
   listTeamMembers: (org: string, teamId: number) => request<TeamMember[]>(`/orgs/${encodeURIComponent(org)}/teams/${teamId}/members`),
   addTeamMember: (org: string, teamId: number, username: string) =>
     request<TeamMember>(`/orgs/${encodeURIComponent(org)}/teams/${teamId}/members/${encodeURIComponent(username)}`, { method: 'POST', body: '{}' }),
@@ -297,18 +214,29 @@ export const api = {
   removeTeamRepo: (org: string, teamId: number, owner: string, repo: string) =>
     request<void>(`/orgs/${encodeURIComponent(org)}/teams/${teamId}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`, { method: 'DELETE' }),
 
-  activity: () => request<Activity[]>('/activity'),
+  activity: (scope?: 'all' | 'following') => request<Activity[]>(`/activity${scope === 'following' ? '?scope=following' : ''}`),
 
   listReleases: (owner: string, repo: string) => request<Release[]>(`/repos/${owner}/${repo}/releases`),
   createRelease: (owner: string, repo: string, body: { tag: string; name: string; body: string }) =>
     request<Release>(`/repos/${owner}/${repo}/releases`, { method: 'POST', body: JSON.stringify(body) }),
   releaseDetail: (owner: string, repo: string, tag: string) =>
     request<{ release: Release; assets: ReleaseAsset[] }>(`/repos/${owner}/${repo}/releases/${encodeURIComponent(tag)}`),
+  uploadReleaseAsset: async (owner: string, repo: string, tag: string, file: File) => {
+    const form = new FormData()
+    form.append('file', file)
+    const res = await fetch(`/api/v1/repos/${owner}/${repo}/releases/${encodeURIComponent(tag)}/assets`, {
+      method: 'POST', credentials: 'include', body: form,
+    })
+    const body = await res.json().catch(() => ({}))
+    if (!res.ok) throw new ApiError(res.status, body?.error || `HTTP ${res.status}`)
+    return body as ReleaseAsset
+  },
+  releaseAssetUrl: (owner: string, repo: string, tag: string, assetId: number) =>
+    `/api/v1/repos/${owner}/${repo}/releases/${encodeURIComponent(tag)}/assets/${assetId}/download`,
 
   search: (q: string, type: string) =>
     request<{
-      type: string
-      repos: Repo[]
+      type: string; repos: Repo[]
       codeHits: Array<{ repo: string; path: string; sha: string; snippet: string }>
       commits: Commit[]
     }>(`/search?q=${encodeURIComponent(q)}&type=${type}`),
@@ -322,8 +250,7 @@ export const api = {
   },
 
   listTokens: () => request<TokenInfo[]>('/account/tokens'),
-  createToken: (name: string) =>
-    request<{ id: number; token: string }>('/account/tokens', { method: 'POST', body: JSON.stringify({ name }) }),
+  createToken: (name: string) => request<{ id: number; token: string }>('/account/tokens', { method: 'POST', body: JSON.stringify({ name }) }),
   deleteToken: (id: number) => request<void>(`/account/tokens/${id}`, { method: 'DELETE' }),
   listSshKeys: () => request<SshKeyInfo[]>('/account/ssh-keys'),
   createSshKey: (title: string, publicKey: string) =>
@@ -333,26 +260,14 @@ export const api = {
   adminUsers: () => request<User[]>('/admin/users'),
   adminDisableUser: (id: number) => request<void>(`/admin/users/${id}/disable`, { method: 'POST' }),
   adminEnableUser: (id: number) => request<void>(`/admin/users/${id}/enable`, { method: 'POST' }),
-  adminInvites: () =>
-    request<Array<{ id: number; createdBy: number; createdAt: number; expiresAt: number; usedBy: number | null }>>('/admin/invites'),
-  adminCreateInvite: () =>
-    request<{ id: number; code: string; expiresAt: number }>('/admin/invites', { method: 'POST', body: '{}' }),
+  adminInvites: () => request<InviteInfo[]>('/admin/invites'),
+  adminCreateInvite: () => request<{ id: number; code: string; expiresAt: number }>('/admin/invites', { method: 'POST', body: '{}' }),
+  adminDeleteInvite: (id: number) => request<void>(`/admin/invites/${id}`, { method: 'DELETE' }),
   adminServer: () => request<ServerStatus>('/admin/server'),
   adminUpdateServer: (body: { httpPort?: number; httpsEnabled?: boolean; sshPort?: number; syncIntervalMinutes?: number }) =>
     request<void>('/admin/server', { method: 'PATCH', body: JSON.stringify(body) }),
-  adminBackup: () =>
-    request<Array<{ id: number; label: string; url: string; pairedAt: number; lastSyncAt: number | null; lastSyncOk: boolean | null }>>('/admin/backup'),
-  adminGeneratePairing: () =>
-    request<{ url: string; token: string; expiresAt: number }>('/admin/backup/pairing', { method: 'POST', body: '{}' }),
+  adminBackup: () => request<BackupPeer[]>('/admin/backup'),
+  adminGeneratePairing: () => request<PairingInfo>('/admin/backup/pairing', { method: 'POST', body: '{}' }),
+  adminDeleteBackupPeer: (id: number) => request<void>(`/admin/backup/peers/${id}`, { method: 'DELETE' }),
   adminLogs: () => request<Array<{ time: number; level: string; message: string }>>('/admin/logs'),
-}
-
-export function formatDate(ts: number): string {
-  return new Date(ts).toLocaleString()
-}
-
-export function decodeBase64Utf8(b64: string): string {
-  const binary = atob(b64)
-  const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0))
-  return new TextDecoder().decode(bytes)
 }

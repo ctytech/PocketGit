@@ -32,12 +32,13 @@ class Converters {
         CollaboratorEntity::class, IssueEntity::class, IssueCommentEntity::class,
         LabelEntity::class, IssueLabelEntity::class, PullRequestEntity::class,
         PrCommentEntity::class, ReleaseEntity::class, ReleaseAssetEntity::class,
+        LfsObjectEntity::class,
         WebhookEntity::class, WebhookDeliveryEntity::class, BackupPeerEntity::class,
         OrgEntity::class, OrgMemberEntity::class, TeamEntity::class, TeamMemberEntity::class,
         TeamRepoEntity::class, StarEntity::class, WatchEntity::class, ActivityEntity::class,
         SettingEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 @TypeConverters(Converters::class)
@@ -53,6 +54,7 @@ abstract class PocketGitDatabase : RoomDatabase() {
     abstract fun labels(): LabelDao
     abstract fun pullRequests(): PullRequestDao
     abstract fun releases(): ReleaseDao
+    abstract fun lfsObjects(): LfsObjectDao
     abstract fun webhooks(): WebhookDao
     abstract fun backupPeers(): BackupPeerDao
     abstract fun orgs(): OrgDao
@@ -72,7 +74,7 @@ abstract class PocketGitDatabase : RoomDatabase() {
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
                     context.applicationContext, PocketGitDatabase::class.java, "pocketgit.db"
-                ).addMigrations(MIGRATION_1_2).fallbackToDestructiveMigration().build().also { instance = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3).fallbackToDestructiveMigration().build().also { instance = it }
             }
 
         /** v1 -> v2: orgs/teams, forks, stars/watches/activity. Preserves all existing rows. */
@@ -90,6 +92,19 @@ abstract class PocketGitDatabase : RoomDatabase() {
                 db.execSQL("CREATE TABLE IF NOT EXISTS `stars` (`userId` INTEGER NOT NULL, `repoId` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL, PRIMARY KEY(`userId`, `repoId`))")
                 db.execSQL("CREATE TABLE IF NOT EXISTS `watches` (`userId` INTEGER NOT NULL, `repoId` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL, PRIMARY KEY(`userId`, `repoId`))")
                 db.execSQL("CREATE TABLE IF NOT EXISTS `activities` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `repoId` INTEGER NOT NULL, `actorId` INTEGER NOT NULL, `kind` TEXT NOT NULL, `summary` TEXT NOT NULL, `createdAt` INTEGER NOT NULL)")
+            }
+        }
+
+        /**
+         * v2 -> v3: Git LFS object metadata and revocable per-device pairing
+         * tokens. Older releases kept one global token in settings; copy it
+         * into each existing peer so paired phones keep working until revoked.
+         */
+        val MIGRATION_2_3 = object : androidx.room.migration.Migration(2, 3) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE backup_peers ADD COLUMN token TEXT NOT NULL DEFAULT ''")
+                db.execSQL("UPDATE backup_peers SET token = COALESCE((SELECT value FROM settings WHERE key = 'backup.pairing_token'), '') WHERE token = ''")
+                db.execSQL("CREATE TABLE IF NOT EXISTS `lfs_objects` (`repoId` INTEGER NOT NULL, `oid` TEXT NOT NULL, `size` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL, PRIMARY KEY(`repoId`, `oid`))")
             }
         }
     }
@@ -211,6 +226,16 @@ interface ReleaseDao {
     @androidx.room.Query("SELECT * FROM release_assets WHERE id = :id") suspend fun assetById(id: Long): ReleaseAssetEntity?
     @androidx.room.Query("DELETE FROM releases WHERE repoId = :repoId") suspend fun deleteAll(repoId: Long)
     @androidx.room.Query("DELETE FROM release_assets WHERE releaseId IN (SELECT id FROM releases WHERE repoId = :repoId)") suspend fun deleteAllAssets(repoId: Long)
+}
+
+@Dao
+interface LfsObjectDao {
+    @androidx.room.Insert(onConflict = androidx.room.OnConflictStrategy.REPLACE) suspend fun insert(obj: LfsObjectEntity)
+    @androidx.room.Query("SELECT * FROM lfs_objects WHERE repoId = :repoId AND oid = :oid") suspend fun find(repoId: Long, oid: String): LfsObjectEntity?
+    @androidx.room.Query("SELECT * FROM lfs_objects WHERE repoId = :repoId ORDER BY createdAt DESC") suspend fun byRepo(repoId: Long): List<LfsObjectEntity>
+    @androidx.room.Query("SELECT * FROM lfs_objects ORDER BY repoId, createdAt") suspend fun all(): List<LfsObjectEntity>
+    @androidx.room.Query("DELETE FROM lfs_objects WHERE repoId = :repoId") suspend fun deleteForRepo(repoId: Long)
+    @androidx.room.Query("DELETE FROM lfs_objects") suspend fun deleteAll()
 }
 
 @Dao
@@ -339,6 +364,8 @@ interface SnapshotDao {
     @androidx.room.Query("SELECT * FROM pr_comments ORDER BY id") suspend fun prCommentsAll(): List<PrCommentEntity>
     @androidx.room.Query("SELECT * FROM releases ORDER BY id") suspend fun releasesAll(): List<ReleaseEntity>
     @androidx.room.Query("SELECT * FROM release_assets ORDER BY id") suspend fun releaseAssetsAll(): List<ReleaseAssetEntity>
+    @androidx.room.Query("SELECT * FROM lfs_objects ORDER BY repoId, createdAt") suspend fun lfsObjectsAll(): List<LfsObjectEntity>
+    @androidx.room.Query("DELETE FROM lfs_objects") suspend fun lfsObjectsDeleteAll()
     @androidx.room.Query("SELECT * FROM webhooks ORDER BY id") suspend fun webhooksAll(): List<WebhookEntity>
     @androidx.room.Query("DELETE FROM webhooks") suspend fun webhooksDeleteAll()
     @androidx.room.Query("DELETE FROM collaborators") suspend fun collaboratorsDeleteAll()

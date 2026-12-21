@@ -9,6 +9,8 @@ object SettingsKeys {
     const val SERVER_ROLE = "server.role"
     const val SERVER_NAME = "server.name"
     const val SETUP_COMPLETE = "server.setup_complete"
+    // Start the foreground server after a reboot when the user opts in.
+    const val AUTO_START = "server.auto_start"
 
     // Backup, as replica
     const val BACKUP_PRIMARY_URL = "backup.primary_url"
@@ -16,9 +18,8 @@ object SettingsKeys {
     const val BACKUP_LAST_SYNC_AT = "backup.last_sync_at"
     const val BACKUP_LAST_SYNC_OK = "backup.last_sync_ok"
 
-    // Backup, as primary: the currently valid pairing token (hashed, for
-    // validating incoming requests) and raw (device-local, for notifying
-    // replicas and QR pairing)
+    // Legacy global pairing settings from v1.1. Pairing tokens are now one
+    // per backup_peers row; these keys are only read by the v2->v3 migration.
     const val BACKUP_PAIRING_TOKEN_HASH = "backup.pairing_token_hash"
     const val BACKUP_PAIRING_TOKEN = "backup.pairing_token"
     const val BACKUP_PAIRING_EXPIRES_AT = "backup.pairing_expires_at"

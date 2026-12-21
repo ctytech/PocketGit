@@ -17,6 +17,8 @@ import java.io.File
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.util.Date
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 data class FileEntry(
     val name: String, val path: String, val isDirectory: Boolean, val size: Long, val sha: String,
@@ -666,6 +668,33 @@ class GitService(private val root: File) {
         return listCommits(owner, repo, branch, limit = 500)
             .filter { it.message.lowercase().contains(needle) }
             .take(limit)
+    }
+
+    /** Build a ZIP of every blob at [ref] (stored entries, no top-level folder). */
+    fun archiveZip(owner: String, repo: String, ref: String): ByteArray {
+        val commitId = resolveCommit(owner, repo, ref) ?: throw GitException("Ref not found: $ref")
+        val out = ByteArrayOutputStream()
+        open(owner, repo).use { repoObj ->
+            RevWalk(repoObj).use { walk ->
+                val commit = walk.parseCommit(commitId)
+                ZipOutputStream(out).use { zip ->
+                    TreeWalk(repoObj).use { tw ->
+                        tw.isRecursive = true
+                        tw.addTree(commit.tree)
+                        while (tw.next()) {
+                            val mode = tw.fileMode
+                            if (mode == org.eclipse.jgit.lib.FileMode.TREE ||
+                                mode == org.eclipse.jgit.lib.FileMode.GITLINK) continue
+                            val entry = ZipEntry(tw.pathString).apply { time = commit.commitTime.toLong() * 1000L }
+                            zip.putNextEntry(entry)
+                            repoObj.open(tw.getObjectId(0)).copyTo(zip)
+                            zip.closeEntry()
+                        }
+                    }
+                }
+            }
+        }
+        return out.toByteArray()
     }
 
     companion object {

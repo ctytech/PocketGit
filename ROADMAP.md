@@ -1,47 +1,105 @@
 # Roadmap
 
-## v1 (this build) — status after emulator verification
+## Earlier rounds — complete
 
-- [x] Native Compose host GUI: setup wizard, server control, repos, users/invites, backup pairing/sync/promotion, settings, logs
-- [x] Embedded Ktor server: SPA serving, REST API, smart-HTTP git, web upload
-- [x] Apache sshd git server (keys + password, configurable port) — verified: Ed25519 and RSA key clone + push
-- [x] Room persistence, invite-only accounts, sessions, PATs, SSH keys
-- [x] Repos: public/private, file browsing, README, commit history, diffs
-- [x] Branches, tags, releases with asset upload/download
-- [x] Issues with comments and labels
-- [x] Same-repo branch-to-branch pull requests with merge (fast-forward or merge commit)
-- [x] Search: repos, code, commits
-- [x] REST API + webhooks (HMAC-signed deliveries)
-- [x] Primary + replica backup: QR/token pairing, auto-after-push + 5-min sync, repos + DB, manual promotion, primary wins — verified two-device (second emulator synced repo + DB via raw-socket upload-pack fetch; JGit's HTTP transport stalls on Android, see ARCHITECTURE.md)
-- [x] Vue 3 SPA: visitor, user, and admin views
-- [x] Unit tests (33 passing, 1 env-gated skipped) + emulator/HTTP/git/UI-dump verification
+- **v1**: native Compose host GUI, embedded Ktor + sshd, smart HTTP git, repos,
+  file browsing, commit history, diffs, branches/tags, releases/assets, issues
+  with labels, same-repo PRs, search, REST API + webhooks, invite-only accounts,
+  PATs/SSH keys, primary+replica QR backup, manual promotion. 33 unit tests.
+- **v1.1**: forks + cross-repo PRs + upstream sync; stars, activity and
+  organizations/teams; QR scan crash fix; HTTPS pairing, replica URL header,
+  per-peer read access for private/org/empty repos; a 82-check E2E suite.
+- **v1.2 — this round**: design + clarity + Git LFS.
 
-## v1.1 — forks, stars/watch/activity, organizations/teams
+## v1.2 — Glass web, Swiss phone, Git LFS, revocable backups
 
-- [x] Forks: bare-clone fork, fork network tracking, sync upstream (fetch to `refs/remotes/upstream/*` + fast-forward non-diverged branches), cross-repo pull requests with diff and merge-commit merge
-- [x] Stars, watch subscriptions, activity feed (push / issue / PR / release / fork events for visible repos)
-- [x] Organizations / teams: org-owned repos, org members (owner/member), teams with read/write/admin repo access; effective permission = admin > org owner > team > collaborator
-- [x] QR pairing scan crash fix: async camera-provider binding, main-thread scan callback, front-camera fallback, proper executor cleanup
-- [x] SPA deep links fixed (Vite absolute base — relative base served index.html for asset requests on `/owner/repo` routes)
+### Web GUI redesign + performance
 
-## v1.1 verification and hardening round — done
+- [x] Glassmorphism design system: aurora field, translucent panels with backdrop
+  blur, gradient accent, geometric icon set, responsive sidebar, mobile drawer,
+  toasts, reduced-motion and focus states.
+- [x] New information architecture: Overview dashboard, Repositories list,
+  Activity with All/Following, Organizations, Account, Server admin; global
+  search; repository tabs Files / Commits / Branches / Issues / Pull requests /
+  Releases / Large files / Settings.
+- [x] Missing feature UI added: repository settings/collaborators/webhooks/delete,
+  release asset upload + download, LFS inventory/help, repo ZIP export,
+  issue and PR close/reopen, admin backup-device revocation, invite deletion.
+- [x] Performance: lazy routes and async repo tabs; marked/DOMPurify lazy-loaded;
+  gzip precompressed assets served with Content-Encoding (plus immutable cache
+  for hashed assets); initial JS ~134 kB raw / 51 kB gzip (was 223/76 kB).
+- [x] Removed (owner-approved) the web server-settings form; server facts are
+  read-only there now. Network settings are device-local on the phone.
 
-- [x] QR pairing sync with a second phone: the pairing token is now accepted as a read-only git HTTP credential, so replicas can fetch private repos (and org-owned repos resolve through the org namespace) instead of failing the whole sync with 401/404
-- [x] Empty (no-commit) repositories sync without failing on "No refs advertised"
-- [x] Pairing URL uses https when HTTPS is enabled; the sync client trusts the primary's self-signed certificate; HTTPS replica sync verified
-- [x] Replica sends its URL on sync requests; the primary records it on the backup peer and `POST /backup/v1/sync-request` after every push now actually reaches the replica
-- [x] Scanner improvements: unrelated QR codes no longer permanently stop scanning, padded camera Y-planes are unpacked correctly, and the QR quiet zone is 4 modules
-- [x] Missing `GET .../issues/{number}/labels` route restored
-- [x] Same-repo PR diff works for non-default branches after the cross-repo PR change
-- [x] Release asset filename path traversal fixed; asset download and webhook deletion are scoped to the repository from the URL
-- [x] Snapshot import clears device-local sessions; server port/interval changes validated (API and phone GUI)
-- [x] Web: empty repositories render instead of a 404 error page, route param changes reload the repo page, admin server settings form added
-- [x] New regression unit tests (QR payload round-trip, same-repo PR diff) and a comprehensive `scripts/e2e_api.py` API/git suite (82 checks)
+### Phone app: Swiss Minimalism + host console
 
-## Deferred (confirmed not in v1)
+- [x] Off-white/black Swiss typography, hairline rules, square corners, signal
+  red only for danger, numbered sections. Four tabs: Server / Storage /
+  Backup / Settings.
+- [x] Server: live URL, copy, URL QR dialog, SSH URL, at-a-glance counts.
+- [x] Storage dashboard: total bytes, free space, git/LFS/assets split, per-repo
+  size/LFS count, web link, uninstall warning. Phone repo create/delete and
+  SAF picker/mirror removed (owner-approved) — the phone is a host console.
+- [x] Backup: per-device pairing QR; device list with last sync, device name;
+  revoke with confirmation; replica sync/promotion flow.
+- [x] Settings: resume-after-reboot switch; network/HTTPS fields; sync interval.
+- [x] Refresh lists/storage when entering a tab; no stale counts after web/admin
+  changes.
+- [x] Always-on: foreground service switched from dataSync to specialUse
+  (avoids Android 15 dataSync 6-hour limit) + BootReceiver auto-restart tested
+  by rebooting the emulator.
+- [x] Removed the contradictory Watch marker; owner chose to keep and fix it:
+  UI says Follow; Activity ?scope=following filters to followed repos.
 
-- Email notifications / invite emails
-- Git LFS
+### Git LFS
+
+- [x] Room v3 lfs_objects table + migration; per-repo content-addressed object
+  store at files/lfs/<repoId>/<oid>, 100 MB limit, SHA-256 verification.
+- [x] Standard LFS basic transfer: batch (upload/download, object-level errors),
+  PUT/GET object endpoints, LFS-Authenticate challenges and vnd.git-lfs+json
+  content negotiation.
+- [x] Auth reuses git credentials and pairing token read access; uploads need
+  primary + write. Revoking a device also cuts its LFS access.
+- [x] Web **Large files** repo tab with inventory + setup commands.
+- [x] Snapshot includes lfsObjects; replica sync downloads missing objects via
+  /backup/v1/lfs/{repoId}/{oid} using streamed file IO.
+- [x] Tests: LFS store unit tests (hash, mismatch, size limit, delete), 105-check
+  E2E additions, real git-lfs 3.8.1 upload/clone/smudge test.
+
+### Backup token safety, always-on usability and other practical additions
+
+- [x] Per-device backup tokens replace one global token. Generate adds an
+  authorized device; revoke (phone/phone & web admin) invalidates its snapshot,
+  LFS and read-only git access immediately. Other devices unaffected. No 30-day
+  expiry; the UI says "valid until you revoke".
+- [x] Device name from X-PocketGit-Device; replica URL from
+  X-PocketGit-Replica-Url; push notify uses each peer's own token.
+- [x] Repository ZIP export; server-side /health includes name/role/ports;
+  admin shows storage facts; diagnostics logs.
+- [x] Link/story warnings: private app storage is deleted on uninstall — pair
+  a backup phone.
+
+### Verification
+
+- [x] 39 unit tests: 38 pass, 1 env-gated skip.
+- [x] scripts/e2e_api.py: 105 checks pass (LFS batch/hash/mismatch/idempotence,
+  public anonymous LFS downloads, revoked token cut-off, token isolation,
+  snapshot LFS metadata + backup object download, zip export, Following filter,
+  storage status).
+- [x] Chrome screenshots (desktop 1440 + mobile 390) verified glass layout,
+  no horizontal overflow, gzip/cache headers. Phone screens checked with
+  uiautomator + screenshots; real device revoke UI; reboot auto-start.
+
+## Deliberately deferred
+
 - Automatic failover / split-brain handling
 - Public-internet hardening (rate limiting, domain/TLS CA support)
-- Running git directly on SAF files (see the JGit/SAF note in `ARCHITECTURE.md`)
+- Git LFS file locking API
+- Repo renaming (would change clone URLs and backup paths)
+
+## Deliberately removed (owner-approved in this round)
+
+- SAF shared-folder mirror (stale, never restored, omitted LFS)
+- Web server settings form (phone-local restart semantics); API validation stays
+- Phone repo create/delete forms (bypassed API permission/replica guards)
+- Watch marker-only semantics (replaced with Follow + real Activity filter)

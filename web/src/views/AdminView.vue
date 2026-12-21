@@ -1,138 +1,182 @@
 <template>
-  <h1>Admin</h1>
-  <div v-if="error" class="error">{{ error }}</div>
+  <div>
+    <PageHeader eyebrow="Host admin" title="Run the machine." description="Server health, people, invitations and the backup devices allowed to mirror this phone.">
+      <template #actions><button class="btn secondary small" type="button" @click="reload">Refresh</button></template>
+    </PageHeader>
+    <div v-if="error" class="notice bad" style="margin-bottom: 14px">{{ error }}</div>
 
-  <section class="card">
-    <h2>Server</h2>
-    <template v-if="server">
-      <p>Running: {{ server.running }} · Role: {{ server.serverRole }} · HTTP {{ server.httpPort }} (HTTPS: {{ server.httpsEnabled }}) · SSH {{ server.sshPort }} · Sync every {{ server.syncIntervalMinutes }} min</p>
-      <p class="muted">Local URL: {{ server.localUrl }} · Storage: {{ server.storagePath }} · SAF folder: {{ server.safFolder || 'none' }} · Version {{ server.version }}</p>
-    </template>
-  </section>
-
-  <section class="card" v-if="server">
-    <h2>Server settings</h2>
-    <form @submit.prevent="saveServerSettings" class="row">
-      <label>HTTP port <input v-model.number="settings.httpPort" type="number" style="width: 6rem" /></label>
-      <label>SSH port <input v-model.number="settings.sshPort" type="number" style="width: 6rem" /></label>
-      <label>Sync interval (minutes) <input v-model.number="settings.syncIntervalMinutes" type="number" style="width: 6rem" /></label>
-      <label><input type="checkbox" v-model="settings.httpsEnabled" style="width: auto" /> HTTPS (self-signed)</label>
-      <button type="submit">Save settings</button>
-    </form>
-    <p class="muted">Port and HTTPS changes take effect after restarting the server from the phone GUI.</p>
-    <p v-if="settingsMessage" class="muted">{{ settingsMessage }}</p>
-  </section>
-
-  <section class="card">
-    <h2>Users</h2>
-    <table>
-      <tbody>
-        <tr v-for="u in users" :key="u.id">
-          <td>{{ u.username }}</td>
-          <td>{{ u.role }}</td>
-          <td>{{ u.enabled ? 'enabled' : 'disabled' }}</td>
-          <td>
-            <button v-if="u.enabled" class="secondary" @click="disableUser(u.id)">Disable</button>
-            <button v-else class="secondary" @click="enableUser(u.id)">Enable</button>
-          </td>
-        </tr>
-      </tbody>
-    </table>
-  </section>
-
-  <section class="card">
-    <h2>Invite codes</h2>
-    <button @click="createInvite">Create invite code</button>
-    <p v-if="lastCode" class="muted">New invite code (shown once): <strong>{{ lastCode }}</strong></p>
-    <ul>
-      <li v-for="inv in invites" :key="inv.id">#{{ inv.id }} — {{ inv.usedBy ? 'used' : 'unused' }} — expires {{ formatDate(inv.expiresAt) }}</li>
-    </ul>
-  </section>
-
-  <section class="card">
-    <h2>Backup pairing</h2>
-    <p class="muted">Generate a pairing token, then scan its QR code (or enter URL + token) on a replica device. Replicas sync repos + database automatically.</p>
-    <button @click="generatePairing">Generate pairing token</button>
-    <div v-if="pairing">
-      <p>URL: <code>{{ pairing.url }}</code></p>
-      <p>Token: <code>{{ pairing.token }}</code></p>
-      <p class="muted">Expires {{ formatDate(pairing.expiresAt) }}</p>
+    <div v-if="server" class="grid grid-4" style="margin-bottom: 16px">
+      <div class="card stat-card"><div class="stat-value">{{ server.running ? 'ON' : 'OFF' }}</div><div class="stat-label">Server</div><div class="stat-note">{{ siteInfo?.serverName || 'PocketGit' }}</div></div>
+      <div class="card stat-card"><div class="stat-value">{{ server.serverRole === 'PRIMARY' ? '01' : '02' }}</div><div class="stat-label">{{ server.serverRole }}</div><div class="stat-note">{{ server.serverRole === 'PRIMARY' ? 'Source of truth' : 'Read-only mirror' }}</div></div>
+      <div class="card stat-card"><div class="stat-value">{{ server.storage?.repoCount ?? 0 }}</div><div class="stat-label">Repositories</div><div class="stat-note">{{ formatBytes(server.storage?.lfsCount ? (server.storage.lfsBytes) : 0) }} LFS</div></div>
+      <div class="card stat-card"><div class="stat-value">{{ formatBytes(usedBytes) }}</div><div class="stat-label">Local data</div><div class="stat-note">{{ formatBytes(server.storage?.freeBytes ?? 0) }} free</div></div>
     </div>
-    <h3>Known replicas</h3>
-    <ul>
-      <li v-for="peer in peers" :key="peer.id">{{ peer.label }} — {{ peer.url || '(not yet contacted)' }} — last sync {{ peer.lastSyncAt ? formatDate(peer.lastSyncAt) : 'never' }}</li>
-    </ul>
-  </section>
 
-  <section class="card">
-    <h2>Recent logs</h2>
-    <pre>{{ logs.map((l) => `${new Date(l.time).toISOString()} [${l.level}] ${l.message}`).join('\n') || 'No log entries yet.' }}</pre>
-  </section>
+    <section v-if="server" class="card" style="margin-bottom: 16px">
+      <div class="row-between">
+        <div><p class="eyebrow">Server</p><h2 style="margin-top: 4px">Network & status</h2></div>
+        <span class="badge" :class="server.serverRole === 'REPLICA' ? 'warn' : 'ok'">{{ server.serverRole.toLowerCase() }}</span>
+      </div>
+      <div class="admin-facts">
+        <div class="data-pair"><span>Web URL</span><strong>{{ server.localUrl }}</strong></div>
+        <div class="data-pair"><span>HTTP port</span><strong>{{ server.httpPort }}</strong></div>
+        <div class="data-pair"><span>SSH port</span><strong>{{ server.sshPort }}</strong></div>
+        <div class="data-pair"><span>HTTPS</span><strong>{{ server.httpsEnabled ? 'enabled (self-signed)' : 'off' }}</strong></div>
+        <div class="data-pair"><span>Sync interval</span><strong>{{ server.syncIntervalMinutes }} min</strong></div>
+        <div class="data-pair"><span>Version</span><strong>{{ server.version }}</strong></div>
+        <div class="data-pair" style="grid-column: 1 / -1"><span>Storage path</span><strong class="mono" style="font-size: .75rem; overflow-wrap: anywhere">{{ server.storagePath }}</strong></div>
+      </div>
+      <p class="small-text faint" style="margin-top: 14px">Ports, HTTPS and always-on options are device-local settings. Change them on the host phone's Settings screen — this web page stays read-only for them.</p>
+    </section>
+
+    <div class="grid grid-2" style="align-items: start">
+      <div class="stack">
+        <section class="card">
+          <div class="row-between">
+            <div><p class="eyebrow">Redundancy</p><h2 style="margin-top: 4px">Backup devices</h2></div>
+            <button class="btn small" type="button" :disabled="isReplica || generating" @click="generatePairing">{{ generating ? 'Generating…' : 'Generate pairing code' }}</button>
+          </div>
+          <p class="small-text muted" style="margin-top: 5px">Each backup phone gets its own revocable token. For a scannable QR, use the host phone's Backup tab.</p>
+          <div v-if="pairing" class="token-reveal">
+            <p class="eyebrow">Pairing details · shown until you leave</p>
+            <div class="data-pair"><span>Primary URL</span><strong>{{ pairing.url }}</strong></div>
+            <div class="data-pair" style="margin-top: 8px"><span>Token</span><strong class="mono" style="overflow-wrap: anywhere">{{ pairing.token }}</strong></div>
+            <div class="form-actions"><button class="btn secondary small" type="button" @click="copyPairing">Copy URL + token</button><button class="btn ghost small" type="button" @click="pairing = null">Dismiss</button></div>
+          </div>
+          <div v-if="peers.length" class="stack" style="gap: 8px; margin-top: 14px">
+            <div v-for="peer in peers" :key="peer.id" class="backup-row card pad-sm">
+              <div class="grow">
+                <div class="row"><strong>{{ peer.label }}</strong><span class="badge" :class="peer.lastSyncOk === false ? 'bad' : peer.lastSyncOk === true ? 'ok' : ''">{{ peer.lastSyncOk === true ? 'synced' : peer.lastSyncOk === false ? 'failed' : 'waiting' }}</span></div>
+                <p class="small-text faint" style="margin-top: 3px">{{ peer.url || 'No contact yet' }} · {{ peer.lastSyncAt ? 'last sync ' + timeAgo(peer.lastSyncAt) : 'never synced' }}</p>
+              </div>
+              <button class="btn danger tiny" type="button" :disabled="isReplica" @click="revokePeer(peer)">Revoke</button>
+            </div>
+          </div>
+          <p v-else class="small-text muted" style="margin-top: 14px">No backup devices are authorized.</p>
+          <p class="small-text faint" style="margin-top: 12px">Revoking invalidates that device's snapshot, Git LFS and read-only git access immediately. Other devices are unaffected.</p>
+        </section>
+
+        <section class="card">
+          <p class="eyebrow">Diagnostics</p>
+          <h2 style="margin: 4px 0 12px">Recent logs</h2>
+          <div v-if="logs.length" class="log-list">
+            <div v-for="(line, index) in logs.slice(0, 20)" :key="index" class="log-row" :class="{ errorline: line.level === 'ERROR' }">
+              <span class="log-time">{{ formatTimeOnly(line.time) }}</span><span class="log-level">{{ line.level }}</span><span>{{ line.message }}</span>
+            </div>
+          </div>
+          <p v-else class="small-text muted">No log entries yet.</p>
+        </section>
+      </div>
+
+      <div class="stack">
+        <section class="card">
+          <div class="row-between"><div><p class="eyebrow">People</p><h2 style="margin-top: 4px">Users</h2></div><span class="badge">{{ users.length }}</span></div>
+          <div class="table-wrap" style="margin-top: 12px">
+            <table class="table">
+              <thead><tr><th>User</th><th>Role</th><th>Status</th><th></th></tr></thead>
+              <tbody>
+                <tr v-for="u in users" :key="u.id">
+                  <td><strong>{{ u.username }}</strong></td>
+                  <td>{{ u.role.toLowerCase() }}</td>
+                  <td><span class="badge" :class="u.enabled ? 'ok' : 'bad'">{{ u.enabled ? 'enabled' : 'disabled' }}</span></td>
+                  <td style="text-align: right"><button v-if="u.role !== 'ADMIN'" class="btn ghost tiny" type="button" :disabled="isReplica" @click="toggleUser(u)">{{ u.enabled ? 'Disable' : 'Enable' }}</button></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="row-between"><div><p class="eyebrow">Invite only</p><h2 style="margin-top: 4px">Invite codes</h2></div><button class="btn small" type="button" :disabled="isReplica" @click="createInvite">Create invite</button></div>
+          <div v-if="lastInvite" class="token-reveal">
+            <p class="eyebrow">New invite · single use</p>
+            <code>{{ lastInvite.code }}</code>
+            <p class="small-text faint" style="margin-top: 5px">Expires {{ formatDate(lastInvite.expiresAt) }}</p>
+            <button class="btn secondary small" type="button" @click="copyInvite">Copy code</button>
+          </div>
+          <div v-if="invites.length" class="table-wrap" style="margin-top: 12px">
+            <table class="table">
+              <thead><tr><th>#</th><th>Status</th><th>Expires</th><th></th></tr></thead>
+              <tbody>
+                <tr v-for="inv in invites" :key="inv.id">
+                  <td>#{{ inv.id }}</td>
+                  <td><span class="badge" :class="inv.usedBy ? '' : 'accent'">{{ inv.usedBy ? 'used' : 'unused' }}</span></td>
+                  <td class="small-text muted">{{ formatDate(inv.expiresAt) }}</td>
+                  <td style="text-align: right"><button class="btn ghost tiny" type="button" :disabled="isReplica" @click="deleteInvite(inv.id)">Delete</button></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p v-else class="small-text muted" style="margin-top: 12px">No invite codes yet.</p>
+        </section>
+      </div>
+    </div>
+  </div>
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
-import { api, formatDate, type ServerStatus, type User } from '../api'
+import { computed, onMounted, ref } from 'vue'
+import { api, type BackupPeer, type InviteInfo, type PairingInfo, type ServerStatus, type User } from '../api'
+import { isReplica, siteInfo } from '../site'
+import { formatBytes, formatDate, timeAgo } from '../format'
+import { copyText } from '../clipboard'
+import { toast, toastError } from '../toast'
+import PageHeader from '../components/PageHeader.vue'
 
-const users = ref<User[]>([])
-const invites = ref<Array<{ id: number; createdBy: number; createdAt: number; expiresAt: number; usedBy: number | null }>>([])
 const server = ref<ServerStatus | null>(null)
-const peers = ref<Array<{ id: number; label: string; url: string; pairedAt: number; lastSyncAt: number | null; lastSyncOk: boolean | null }>>([])
+const users = ref<User[]>([])
+const invites = ref<InviteInfo[]>([])
+const peers = ref<BackupPeer[]>([])
 const logs = ref<Array<{ time: number; level: string; message: string }>>([])
-const lastCode = ref('')
-const pairing = ref<{ url: string; token: string; expiresAt: number } | null>(null)
+const pairing = ref<PairingInfo | null>(null)
+const lastInvite = ref<{ code: string; expiresAt: number } | null>(null)
 const error = ref('')
-const settings = ref({ httpPort: 8080, sshPort: 2222, syncIntervalMinutes: 5, httpsEnabled: false })
-const settingsMessage = ref('')
+const generating = ref(false)
+
+const usedBytes = computed(() => {
+  const s = server.value?.storage
+  return s ? s.gitBytes + s.lfsBytes + s.assetsBytes : 0
+})
+
+function formatTimeOnly(ts: number) { return new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }
 
 async function reload() {
+  error.value = ''
   try {
-    ;[users.value, invites.value, server.value, peers.value, logs.value] = await Promise.all([
-      api.adminUsers(), api.adminInvites(), api.adminServer(), api.adminBackup(), api.adminLogs(),
+    ;[server.value, users.value, invites.value, peers.value, logs.value] = await Promise.all([
+      api.adminServer(), api.adminUsers(), api.adminInvites(), api.adminBackup(), api.adminLogs(),
     ])
-    if (server.value) {
-      settings.value = {
-        httpPort: server.value.httpPort,
-        sshPort: server.value.sshPort,
-        syncIntervalMinutes: server.value.syncIntervalMinutes,
-        httpsEnabled: server.value.httpsEnabled,
-      }
-    }
-  } catch (e) {
-    error.value = e instanceof Error ? e.message : 'Failed to load admin data'
-  }
+  } catch (e) { error.value = e instanceof Error ? e.message : 'Could not load admin data' }
 }
 
-async function saveServerSettings() {
-  settingsMessage.value = ''
-  try {
-    await api.adminUpdateServer(settings.value)
-    settingsMessage.value = 'Settings saved. Restart the server from the phone GUI to apply port/HTTPS changes.'
-    await reload()
-  } catch (e) {
-    error.value = e instanceof Error ? e.message : 'Could not save server settings'
-  }
+async function toggleUser(u: User) {
+  try { if (u.enabled) await api.adminDisableUser(u.id); else await api.adminEnableUser(u.id); await reload() }
+  catch (e) { toastError(e, 'Could not change user') }
 }
-
 async function createInvite() {
-  const invite = await api.adminCreateInvite()
-  lastCode.value = invite.code
-  await reload()
+  try { const inv = await api.adminCreateInvite(); lastInvite.value = inv; await reload() }
+  catch (e) { toastError(e, 'Could not create invite') }
 }
-
+async function copyInvite() { if (lastInvite.value) { await copyText(lastInvite.value.code); toast('Invite code copied', 'success') } }
+async function deleteInvite(id: number) {
+  if (!window.confirm('Delete this invite code?')) return
+  try { await api.adminDeleteInvite(id); await reload() } catch (e) { toastError(e, 'Could not delete invite') }
+}
 async function generatePairing() {
-  pairing.value = await api.adminGeneratePairing()
-  await reload()
+  generating.value = true
+  try { pairing.value = await api.adminGeneratePairing(); await reload() }
+  catch (e) { toastError(e, 'Could not generate a pairing token') }
+  finally { generating.value = false }
 }
-
-async function disableUser(id: number) {
-  await api.adminDisableUser(id)
-  await reload()
+async function copyPairing() {
+  if (!pairing.value) return
+  await copyText(pairing.value.url + '\n' + pairing.value.token)
+  toast('Pairing details copied', 'success')
 }
-
-async function enableUser(id: number) {
-  await api.adminEnableUser(id)
-  await reload()
+async function revokePeer(peer: BackupPeer) {
+  if (!window.confirm('Revoke ' + peer.label + '? Its token will stop working immediately.')) return
+  try { await api.adminDeleteBackupPeer(peer.id); await reload(); toast('Backup device revoked', 'success') }
+  catch (e) { toastError(e, 'Could not revoke backup device') }
 }
 
 onMounted(reload)

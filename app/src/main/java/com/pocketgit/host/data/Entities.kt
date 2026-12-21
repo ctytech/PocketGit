@@ -190,7 +190,7 @@ data class ReleaseAssetEntity(
     val releaseId: Long,
     val filename: String,
     val sizeBytes: Long,
-    val storagePath: String, // relative to working store or SAF mirror root
+    val storagePath: String, // relative to StorageManager.assetsRoot
     val createdAt: Long = System.currentTimeMillis(),
 )
 
@@ -218,6 +218,16 @@ data class WebhookDeliveryEntity(
     val createdAt: Long = System.currentTimeMillis(),
 )
 
+/** Metadata for Git LFS objects; the bytes live under StorageManager.lfsRoot. */
+@Serializable
+@Entity(tableName = "lfs_objects", primaryKeys = ["repoId", "oid"])
+data class LfsObjectEntity(
+    val repoId: Long,
+    val oid: String,
+    val size: Long,
+    val createdAt: Long = System.currentTimeMillis(),
+)
+
 @Serializable
 @Entity(tableName = "backup_peers")
 data class BackupPeerEntity(
@@ -225,6 +235,10 @@ data class BackupPeerEntity(
     val label: String,
     val url: String,
     val tokenHash: String,
+    // Raw per-device token is device-local only (backup_peers is never part
+    // of the snapshot). It is needed to send an authenticated sync request
+    // to that replica. Deleting the row revokes this device immediately.
+    val token: String = "",
     val pairedAt: Long = System.currentTimeMillis(),
     val lastSyncAt: Long? = null,
     val lastSyncOk: Boolean? = null,

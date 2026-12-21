@@ -20,6 +20,8 @@ import javax.net.ssl.X509TrustManager
 
 /** Replica -> primary header carrying the replica's own base URL for push notifications. */
 const val REPLICA_URL_HEADER = "X-PocketGit-Replica-Url"
+/** Replica -> primary header so the backup-device list can show a friendly name. */
+const val REPLICA_NAME_HEADER = "X-PocketGit-Device"
 
 /**
  * Primary <-> replica backup.
@@ -47,6 +49,7 @@ const val REPLICA_URL_HEADER = "X-PocketGit-Replica-Url"
     val prComments: List<PrCommentEntity> = emptyList(),
     val releases: List<ReleaseEntity> = emptyList(),
     val releaseAssets: List<ReleaseAssetEntity> = emptyList(),
+    val lfsObjects: List<LfsObjectEntity> = emptyList(),
     val webhooks: List<WebhookEntity> = emptyList(),
     val orgs: List<OrgEntity> = emptyList(),
     val orgMembers: List<OrgMemberEntity> = emptyList(),
@@ -64,7 +67,11 @@ class SyncEngine(
     private val db: PocketGitDatabase,
     private val git: GitService,
     private val assetsRoot: File,
+    private val lfsRoot: File,
 ) {
+
+    private val deviceName: String = runCatching { android.os.Build.MODEL }
+        .getOrNull()?.trim()?.take(64)?.takeIf { it.isNotEmpty() } ?: "PocketGit replica"
 
     /**
      * HTTPS is optional and uses a self-signed certificate generated on the
@@ -115,6 +122,7 @@ class SyncEngine(
         prComments = db.snapshot().prCommentsAll(),
         releases = db.snapshot().releasesAll(),
         releaseAssets = db.snapshot().releaseAssetsAll(),
+        lfsObjects = db.lfsObjects().all(),
         webhooks = db.snapshot().webhooksAll(),
         orgs = db.snapshot().orgsAll(),
         orgMembers = db.snapshot().orgMembersAll(),
@@ -151,6 +159,7 @@ class SyncEngine(
             db.snapshot().prCommentsDeleteAll()
             db.snapshot().releasesDeleteAll()
             db.snapshot().releaseAssetsDeleteAll()
+            db.snapshot().lfsObjectsDeleteAll()
             db.snapshot().webhooksDeleteAll()
             db.snapshot().orgsDeleteAll()
             db.snapshot().orgMembersDeleteAll()
@@ -177,6 +186,7 @@ class SyncEngine(
             snap.prComments.forEach { db.pullRequests().insertComment(it) }
             snap.releases.forEach { db.releases().insert(it) }
             snap.releaseAssets.forEach { db.releases().insertAsset(it) }
+            snap.lfsObjects.forEach { db.lfsObjects().insert(it) }
             snap.webhooks.forEach { db.webhooks().insert(it) }
             snap.orgs.forEach { db.orgs().insert(it) }
             snap.orgMembers.forEach { db.orgMembers().upsert(it) }
@@ -217,6 +227,17 @@ class SyncEngine(
             val bytes = httpGetBytes("$base/backup/v1/asset/${asset.id}", token, selfUrl) ?: continue
             dest.parentFile?.mkdirs()
             dest.writeBytes(bytes)
+        }
+        // Git LFS objects: content addressed, fetched only when missing. A
+        // failure is fatal because a repo whose pointer commits sync while
+        // their large files do not would be a subtly broken mirror.
+        for (obj in snap.lfsObjects) {
+            val dest = File(lfsRoot, "${obj.repoId}/${obj.oid}")
+            if (dest.isFile && dest.length() == obj.size) continue
+            dest.parentFile?.mkdirs()
+            check(httpDownloadToFile("$base/backup/v1/lfs/${obj.repoId}/${obj.oid}", token, selfUrl, dest)) {
+                "LFS object ${obj.oid} could not be downloaded"
+            }
         }
         return snap.repos.size
     }
@@ -346,6 +367,7 @@ class SyncEngine(
                 appendLine("POST ${uri.path} HTTP/1.1")
                 appendLine("Host: ${uri.host}:${port}")
                 appendLine("Authorization: Basic $auth")
+                appendLine("$REPLICA_NAME_HEADER: $deviceName")
                 if (replicaUrl != null) appendLine("$REPLICA_URL_HEADER: $replicaUrl")
                 appendLine("Content-Type: application/x-git-upload-pack-request")
                 appendLine("Content-Length: ${request.size}")
@@ -421,6 +443,7 @@ class SyncEngine(
         conn.connectTimeout = 10000
         conn.readTimeout = 30000
         conn.setRequestProperty("Authorization", "Bearer $token")
+        conn.setRequestProperty(REPLICA_NAME_HEADER, deviceName)
         if (replicaUrl != null) conn.setRequestProperty(REPLICA_URL_HEADER, replicaUrl)
         if (conn.responseCode !in 200..299) return@runCatching null
         conn.inputStream.readAllBytes().toString(Charsets.UTF_8)
@@ -432,8 +455,33 @@ class SyncEngine(
         conn.connectTimeout = 10000
         conn.readTimeout = 30000
         conn.setRequestProperty("Authorization", "Bearer $token")
+        conn.setRequestProperty(REPLICA_NAME_HEADER, deviceName)
         if (replicaUrl != null) conn.setRequestProperty(REPLICA_URL_HEADER, replicaUrl)
         if (conn.responseCode !in 200..299) return@runCatching null
         conn.inputStream.readAllBytes()
     }.getOrNull()
+
+    /** Stream a backup blob to disk so large LFS objects never sit in RAM. */
+    private fun httpDownloadToFile(url: String, token: String, replicaUrl: String?, dest: File): Boolean = runCatching {
+        val conn = openConnection(url)
+        conn.requestMethod = "GET"
+        conn.connectTimeout = 10000
+        conn.readTimeout = 120000
+        conn.setRequestProperty("Authorization", "Bearer $token")
+        conn.setRequestProperty(REPLICA_NAME_HEADER, deviceName)
+        if (replicaUrl != null) conn.setRequestProperty(REPLICA_URL_HEADER, replicaUrl)
+        if (conn.responseCode !in 200..299) return@runCatching false
+        val tmp = File(dest.parentFile, dest.name + ".part")
+        try {
+            conn.inputStream.use { input -> tmp.outputStream().use { out -> input.copyTo(out, 64 * 1024) } }
+            if (dest.exists()) dest.delete()
+            if (!tmp.renameTo(dest)) {
+                tmp.copyTo(dest, overwrite = true)
+                tmp.delete()
+            }
+            true
+        } finally {
+            if (tmp.exists()) tmp.delete()
+        }
+    }.getOrDefault(false)
 }

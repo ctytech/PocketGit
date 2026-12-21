@@ -60,7 +60,6 @@ fun Route.repoRoutes(s: ServerServices) {
                 visibility = runCatching { Visibility.valueOf(body.visibility.uppercase()) }.getOrDefault(Visibility.PUBLIC),
             )
             val id = s.db.repos().insert(repo)
-            runCatching { s.storage.mirrorRepo(user.username, body.name) }
             call.respond(HttpStatusCode.Created, s.repoDto(repo.copy(id = id), user.username))
         }
 
@@ -96,7 +95,6 @@ fun Route.repoRoutes(s: ServerServices) {
                     forkOfId = repo.id, forkNetworkId = networkId,
                 )
                 val id = s.db.repos().insert(fork)
-                runCatching { s.storage.mirrorRepo(user.username, repo.name) }
                 s.recordActivity(repo.id, user.id, "FORKED", "${user.username} forked ${owner}/${repo.name}")
                 call.respond(HttpStatusCode.Created, ForkResultDto(s.repoDto(fork.copy(id = id), user.username, user)))
             }
@@ -112,7 +110,6 @@ fun Route.repoRoutes(s: ServerServices) {
                 } catch (e: GitException) {
                     return@post call.respond(HttpStatusCode.BadRequest, ErrorDto(e.message ?: "Sync failed"))
                 }
-                runCatching { s.storage.mirrorRepo(owner, repo.name) }
                 call.respond(mapOf("syncedBranches" to updated))
             }
 
@@ -190,6 +187,8 @@ fun Route.repoRoutes(s: ServerServices) {
                 s.db.activities().deleteAllForRepo(repo.id)
                 s.db.labels().deleteAll(repo.id)
                 s.db.repos().delete(repo.id)
+                runCatching { s.lfs.deleteForRepo(repo.id) }
+                runCatching { java.io.File(s.storage.assetsRoot, repo.id.toString()).deleteRecursively() }
                 call.respond(HttpStatusCode.NoContent)
             }
 
@@ -279,6 +278,11 @@ fun Route.repoRoutes(s: ServerServices) {
                 s.git.deleteTag(owner, repo.name, call.parameters["name"]!!)
                 call.respond(HttpStatusCode.NoContent)
             }
+            get("/lfs") {
+                val (repo, _) = call.repoOr404(call.parameters["owner"]!!, call.parameters["repo"]!!)
+                call.requireViewRepo(s, repo)
+                call.respond(lfsStatusDto(s, repo.id))
+            }
             get("/collaborators") {
                 val (repo, _) = call.repoOr404(call.parameters["owner"]!!, call.parameters["repo"]!!)
                 call.requireManageRepo(s, repo)
@@ -323,10 +327,23 @@ fun Route.repoRoutes(s: ServerServices) {
                 try {
                     val sha = s.git.commitArchive(owner, repo.name, bytes, isTarGz, "Web upload: $filename", user.username, "${user.username}@pocketgit.local")
                     s.db.repos().update(repo.copy(updatedAt = System.currentTimeMillis()))
-                    runCatching { s.storage.mirrorRepo(owner, repo.name) }
                     call.respond(HttpStatusCode.Created, mapOf("sha" to sha))
                 } catch (e: GitException) {
                     call.respond(HttpStatusCode.BadRequest, ErrorDto(e.message ?: "Upload failed"))
+                }
+            }
+            get("/archive") {
+                val (repo, owner) = call.repoOr404(call.parameters["owner"]!!, call.parameters["repo"]!!)
+                call.requireViewRepo(s, repo)
+                val ref = call.request.queryParameters["ref"] ?: repo.defaultBranch
+                try {
+                    val bytes = s.git.archiveZip(owner, repo.name, ref)
+                    val safeRef = ref.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                    call.response.header(HttpHeaders.ContentDisposition, "attachment; filename=\"${repo.name}-$safeRef.zip\"")
+                    call.response.header(HttpHeaders.CacheControl, "no-store")
+                    call.respondBytes(bytes, ContentType.parse("application/zip"))
+                } catch (e: GitException) {
+                    call.respond(HttpStatusCode.NotFound, ErrorDto(e.message ?: "Ref not found"))
                 }
             }
 
@@ -572,7 +589,6 @@ fun Route.repoRoutes(s: ServerServices) {
                 }
                 s.db.pullRequests().update(pr.copy(state = PullRequestState.MERGED, mergedSha = mergedSha, mergedBy = user.id, updatedAt = System.currentTimeMillis()))
                 s.db.repos().update(repo.copy(updatedAt = System.currentTimeMillis()))
-                runCatching { s.storage.mirrorRepo(owner, repo.name) }
                 s.recordActivity(repo.id, user.id, "PR_MERGED", "${user.username} merged pull request #${pr.number}: ${pr.headBranch} into ${pr.baseBranch}")
                 call.respond(MergeResultDto(merged = true, sha = mergedSha))
             }
@@ -639,7 +655,6 @@ fun Route.repoRoutes(s: ServerServices) {
                         val id = s.db.releases().insertAsset(
                             ReleaseAssetEntity(releaseId = release.id, filename = filename, sizeBytes = dest.length(), storagePath = relative)
                         )
-                        runCatching { s.storage.mirrorFile("assets/$relative", dest) }
                         stored = ReleaseAssetDto(id, filename, dest.length(), System.currentTimeMillis())
                     }
                     part.dispose()

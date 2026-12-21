@@ -2,7 +2,11 @@ package com.pocketgit.host.data
 
 import kotlinx.serialization.Serializable
 
-@Serializable data class HealthDto(val ok: Boolean, val version: String)
+@Serializable data class HealthDto(
+    val ok: Boolean, val version: String, val serverName: String = "PocketGit",
+    val role: String = "PRIMARY", val httpPort: Int = 8080, val sshPort: Int = 2222,
+    val httpsEnabled: Boolean = false,
+)
 @Serializable data class UserDto(val id: Long, val username: String, val role: String, val enabled: Boolean, val createdAt: Long)
 @Serializable data class ErrorDto(val error: String)
 @Serializable data class LoginRequest(val username: String, val password: String)
@@ -62,6 +66,10 @@ import kotlinx.serialization.Serializable
 @Serializable data class CreateReleaseRequest(val tag: String, val name: String, val body: String = "")
 @Serializable data class ReleaseAssetDto(val id: Long, val filename: String, val sizeBytes: Long, val createdAt: Long)
 @Serializable data class ReleaseDetailDto(val release: ReleaseDto, val assets: List<ReleaseAssetDto>)
+@Serializable data class LfsObjectDto(val oid: String, val size: Long, val createdAt: Long)
+@Serializable data class LfsStatusDto(
+    val objects: List<LfsObjectDto>, val totalBytes: Long, val limitBytes: Long,
+)
 
 @Serializable data class TokenDto(val id: Long, val name: String, val prefix: String, val createdAt: Long, val lastUsedAt: Long? = null)
 @Serializable data class CreateTokenRequest(val name: String)
@@ -86,13 +94,18 @@ import kotlinx.serialization.Serializable
 @Serializable data class ServerStatusDto(
     val running: Boolean, val httpPort: Int, val httpsEnabled: Boolean, val sshPort: Int,
     val serverRole: String, val syncIntervalMinutes: Int, val storagePath: String,
-    val safFolder: String?, val version: String, val localUrl: String,
+    val version: String, val localUrl: String,
+    val storage: StorageStatsDto? = null,
+)
+@Serializable data class StorageStatsDto(
+    val repoCount: Int, val gitBytes: Long, val lfsCount: Int, val lfsBytes: Long,
+    val assetsBytes: Long, val freeBytes: Long,
 )
 @Serializable data class UpdateServerRequest(
     val httpPort: Int? = null, val httpsEnabled: Boolean? = null,
     val sshPort: Int? = null, val syncIntervalMinutes: Int? = null,
 )
-@Serializable data class PairingDto(val url: String, val token: String, val expiresAt: Long)
+@Serializable data class PairingDto(val url: String, val token: String)
 @Serializable data class PeerDto(val id: Long, val label: String, val url: String, val pairedAt: Long, val lastSyncAt: Long? = null, val lastSyncOk: Boolean? = null)
 @Serializable data class LogEntryDto(val time: Long, val level: String, val message: String)
 

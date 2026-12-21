@@ -3,6 +3,7 @@ package com.pocketgit.host.server
 import android.content.Context
 import com.pocketgit.host.auth.AuthService
 import com.pocketgit.host.backup.REPLICA_URL_HEADER
+import com.pocketgit.host.backup.REPLICA_NAME_HEADER
 import com.pocketgit.host.data.*
 import com.pocketgit.host.storage.StorageManager
 import com.pocketgit.host.util.Security
@@ -65,7 +66,14 @@ suspend fun ApplicationCall.requireAnyView(s: ServerServices, repo: RepoEntity):
 
 fun Route.apiRoutes(s: ServerServices) {
     route("/api/v1") {
-        get("/health") { call.respond(HealthDto(ok = true, version = "0.1.0")) }
+        get("/health") {
+            val settings = s.db.settings()
+            call.respond(HealthDto(
+                ok = true, version = "0.1.0", serverName = settings.serverName(),
+                role = s.serverRole().name, httpPort = settings.httpPort(),
+                sshPort = settings.sshPort(), httpsEnabled = settings.httpsEnabled(),
+            ))
+        }
 
         route("/auth") {
             post("/login") {
@@ -185,6 +193,7 @@ fun Route.apiRoutes(s: ServerServices) {
             get("/server") {
                 call.requireAdmin(s)
                 val settings = s.db.settings()
+                val usage = com.pocketgit.host.storage.measureStorage(s.storage, s.db)
                 call.respond(
                     ServerStatusDto(
                         running = true,
@@ -194,9 +203,13 @@ fun Route.apiRoutes(s: ServerServices) {
                         serverRole = s.serverRole().name,
                         syncIntervalMinutes = settings.syncIntervalMinutes(),
                         storagePath = s.storage.workingRoot.absolutePath,
-                        safFolder = settings.get(StorageManager.KEY_SAF_LABEL),
                         version = "0.1.0",
                         localUrl = "${if (settings.httpsEnabled()) "https" else "http"}://${localIpAddress()}:${settings.httpPort()}",
+                        storage = StorageStatsDto(
+                            repoCount = usage.repoCount, gitBytes = usage.gitBytes,
+                            lfsCount = usage.lfsCount, lfsBytes = usage.lfsBytes,
+                            assetsBytes = usage.assetsBytes, freeBytes = usage.freeBytes,
+                        ),
                     )
                 )
             }
@@ -229,20 +242,30 @@ fun Route.apiRoutes(s: ServerServices) {
             post("/backup/pairing") {
                 call.requireAdmin(s); call.requirePrimary(s)
                 val token = Security.randomToken(24)
-                val expiresAt = System.currentTimeMillis() + 30L * 24 * 60 * 60 * 1000
-                s.db.settings().put(SettingEntity(SettingsKeys.BACKUP_PAIRING_TOKEN, token))
-                s.db.settings().put(SettingEntity(SettingsKeys.BACKUP_PAIRING_TOKEN_HASH, Security.hashSecret(token)))
-                s.db.settings().put(SettingEntity(SettingsKeys.BACKUP_PAIRING_EXPIRES_AT, expiresAt.toString()))
+                val sequence = s.db.backupPeers().all().size + 1
                 s.db.backupPeers().insert(
-                    BackupPeerEntity(label = "Replica", url = "", tokenHash = Security.hashSecret(token))
+                    BackupPeerEntity(
+                        label = "Backup device $sequence", url = "",
+                        tokenHash = Security.hashSecret(token), token = token,
+                    )
                 )
                 call.respond(
                     HttpStatusCode.Created,
                     PairingDto(
                         url = "${if (s.db.settings().httpsEnabled()) "https" else "http"}://${localIpAddress()}:${s.db.settings().httpPort()}",
-                        token = token, expiresAt = expiresAt,
+                        token = token,
                     ),
                 )
+            }
+            delete("/backup/peers/{id}") {
+                call.requireAdmin(s); call.requirePrimary(s)
+                val id = call.parameters["id"]?.toLongOrNull()
+                    ?: throw ApiException(HttpStatusCode.BadRequest, "Invalid backup device id")
+                val peer = s.db.backupPeers().all().firstOrNull { it.id == id }
+                    ?: return@delete call.respond(HttpStatusCode.NotFound, ErrorDto("Backup device not found"))
+                s.db.backupPeers().delete(id)
+                s.logBuffer.log("INFO", "Revoked backup access for ${peer.label}")
+                call.respond(HttpStatusCode.NoContent)
             }
             get("/logs") {
                 call.requireAdmin(s)
@@ -278,8 +301,10 @@ fun Route.apiRoutes(s: ServerServices) {
                     runCatching { java.net.URI(it).host }.getOrNull() != null
             }
             val now = System.currentTimeMillis()
+            val deviceName = request.headers[REPLICA_NAME_HEADER]?.trim()?.take(64)?.takeIf { it.isNotBlank() }
             s.db.backupPeers().all().filter { it.tokenHash == hash }.forEach { peer ->
                 s.db.backupPeers().update(peer.copy(
+                    label = deviceName ?: peer.label,
                     url = safeUrl ?: peer.url,
                     lastSyncAt = now,
                     lastSyncOk = true,
@@ -317,6 +342,20 @@ fun Route.apiRoutes(s: ServerServices) {
             if (!file.exists()) return@get call.respond(HttpStatusCode.NotFound)
             call.respondFile(file)
         }
+        get("/lfs/{repoId}/{oid}") {
+            if (!call.requirePairingToken()) return@get call.respond(HttpStatusCode.Unauthorized, ErrorDto("Invalid backup token"))
+            val repoId = call.parameters["repoId"]?.toLongOrNull()
+                ?: return@get call.respond(HttpStatusCode.BadRequest, ErrorDto("Invalid repository id"))
+            val oid = call.parameters["oid"].orEmpty()
+            if (!com.pocketgit.host.lfs.isValidLfsOid(oid)) {
+                return@get call.respond(HttpStatusCode.BadRequest, ErrorDto("Invalid LFS object id"))
+            }
+            val obj = s.db.lfsObjects().find(repoId, oid) ?: return@get call.respond(HttpStatusCode.NotFound)
+            val file = s.lfs.objectFile(repoId, oid)
+            if (!file.isFile) return@get call.respond(HttpStatusCode.NotFound)
+            call.response.header(HttpHeaders.ContentLength, obj.size.toString())
+            call.respondFile(file)
+        }
         post("/demote") {
             if (!call.requirePairingToken()) return@post call.respond(HttpStatusCode.Unauthorized, ErrorDto("Invalid backup token"))
             s.db.settings().put(SettingEntity(SettingsKeys.SERVER_ROLE, ServerRole.REPLICA.name))
@@ -344,7 +383,11 @@ fun Route.spaRoutes(context: Context) {
         }
         val assetPath = if (path.isEmpty()) "web/index.html" else "web/$path"
         if (path.split('/').any { it == ".." }) return@get call.respond(HttpStatusCode.BadRequest)
-        val bytes = runCatching { context.assets.open(assetPath).use { it.readBytes() } }.getOrNull()
+        val acceptsGzip = call.request.headers[HttpHeaders.AcceptEncoding]?.contains("gzip", ignoreCase = true) == true
+        if (path.startsWith("precompressed/")) return@get call.respond(HttpStatusCode.NotFound)
+        val gzPath = if (path.isEmpty()) "web/precompressed/index.html.gzbin" else "web/precompressed/$path.gzbin"
+        val gzBytes = if (acceptsGzip) runCatching { context.assets.open(gzPath).use { it.readBytes() } }.getOrNull() else null
+        val bytes = gzBytes ?: runCatching { context.assets.open(assetPath).use { it.readBytes() } }.getOrNull()
         if (bytes == null) {
             // Only extensionless paths are SPA routes; a missing .js/.css/…
             // asset must be a real 404, not index.html — serving HTML with
@@ -358,6 +401,7 @@ fun Route.spaRoutes(context: Context) {
             }
             val indexBytes = runCatching { context.assets.open("web/index.html").use { it.readBytes() } }.getOrNull()
                 ?: return@get call.respond(HttpStatusCode.ServiceUnavailable, ErrorDto("Web UI not built yet. Run: cd web && npm run build"))
+            call.response.header(HttpHeaders.CacheControl, "no-cache")
             return@get call.respondBytes(indexBytes, ContentType.Text.Html.withCharset(Charsets.UTF_8))
         }
         val contentType = when (assetPath.substringAfterLast('.', "")) {
@@ -372,6 +416,12 @@ fun Route.spaRoutes(context: Context) {
             "map" -> ContentType.Application.Json
             else -> ContentType.Application.OctetStream
         }
+        call.response.header(HttpHeaders.Vary, "Accept-Encoding")
+        if (gzBytes != null) call.response.header(HttpHeaders.ContentEncoding, "gzip")
+        call.response.header(
+            HttpHeaders.CacheControl,
+            if (path.startsWith("assets/")) "public, max-age=31536000, immutable" else "no-cache",
+        )
         call.respondBytes(bytes, contentType)
     }
 }
