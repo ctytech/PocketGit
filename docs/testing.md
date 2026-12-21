@@ -10,7 +10,7 @@ command.
 
 | Layer | Command / method | Latest result |
 |---|---|---|
-| JVM unit tests | `./gradlew :app:testDebugUnitTest` | **39 tests: 38 pass, 1 skipped** (env-gated) |
+| JVM unit tests | `./gradlew :app:testDebugUnitTest` | **40 tests: 39 pass, 1 skipped** (env-gated) |
 | Android lint (minSdk 29) | `./gradlew :app:lintDebug` | **0 errors, 29 warnings** |
 | Android 10 sync | API 29 emulator, QR pairing → HTTPS replica sync | **success** |
 | Web type-check + build | `cd web && npm run build` | **pass**; initial JS ~134 kB raw / 51 kB gzip |
@@ -46,13 +46,15 @@ Covers:
   merge-commit merges, cross-repo PR diff/merge, fork sync, code/commit
   search, archive upload and zip-slip rejection, **archiveZip export**.
 - Snapshot JSON round-trip including **`lfsObjects`**.
+- **`CertGeneratorTest`**: Android's limited `BC` provider is replaced before
+  generating a working PKCS12 HTTPS certificate.
 - QR scanner helpers and the pairing payload → ZXing encode → decode round-trip.
 - **`LfsStoreTest`**: OID format, SHA-256 upload, mismatch rejection, size
   limit, metadata and repo deletion cleanup.
 
 `JGitHttpCloneTest` is a live clone check and is skipped unless
 `POCKETGIT_TEST_URL` (and optionally `POCKETGIT_TEST_TOKEN`) is set. It is the
-single intentional skip in the 39.
+single intentional skip in the 40.
 
 ## 2. Web build and asset checks
 

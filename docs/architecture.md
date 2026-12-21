@@ -280,7 +280,7 @@ See [Backup and restore](backup-and-restore.md) for procedures and caveats.
 
 ## Verification snapshot
 
-The code was verified with 39 JVM unit tests (38 pass, 1 env-gated skip), the
+The code was verified with 40 JVM unit tests (39 pass, 1 env-gated skip), the
 105-check `scripts/e2e_api.py` suite against an API 35 emulator, Chrome
 desktop/mobile screenshots, uiautomator phone checks, real git-lfs 3.8.1 and a
 reboot auto-start check. See [Testing](testing.md) for the reproducible matrix

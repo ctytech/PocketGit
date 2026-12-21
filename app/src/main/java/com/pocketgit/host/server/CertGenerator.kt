@@ -27,8 +27,17 @@ import java.util.Date
 object CertGenerator {
     private const val ALIAS = "pocketgit"
 
+    /**
+     * Android ships a limited provider named "BC" that does not have a
+     * CertificateFactory. Merely checking for that name and skipping our
+     * provider made the first HTTPS start fail in JcaX509CertificateConverter
+     * ("no such algorithm: X.509 for provider BC"). SSH startup replaced the
+     * provider, which is why starting HTTP first then HTTPS worked. Replace
+     * Android's BC with the bundled BouncyCastle provider before generating.
+     */
     fun ensureProviderRegistered() {
-        if (Security.getProvider(BouncyCastleProvider.PROVIDER_NAME) == null) {
+        if (Security.getProvider(BouncyCastleProvider.PROVIDER_NAME) !is BouncyCastleProvider) {
+            Security.removeProvider(BouncyCastleProvider.PROVIDER_NAME)
             Security.addProvider(BouncyCastleProvider())
         }
     }

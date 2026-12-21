@@ -55,6 +55,10 @@ the guides identify the feature set.
   IP on the primary and then reported `Replica sync failed: Snapshot request
   failed`. Replaced those calls, switched to Java 8-compatible JGit 5.13, and
   made the API 33 Ed25519 fingerprint path reflective.
+- **First HTTPS start:** Android's limited built-in `BC` provider shadowed the
+  bundled BouncyCastle provider, so the first certificate generation failed
+  with `X.509 not found` unless the SSH server had previously replaced the
+  provider. Certificate generation now installs the bundled provider first.
 
 ### Removed (owner-approved)
 
@@ -65,7 +69,7 @@ the guides identify the feature set.
 
 ### Verification
 
-- 39 JVM unit tests: 38 pass, 1 env-gated skip.
+- 40 JVM unit tests: 39 pass, 1 env-gated skip.
 - 105 checks in `scripts/e2e_api.py`.
 - Android lint (minSdk 29): 0 errors; API 29 emulator: QR pairing → HTTPS
   sync mirrored repos, issues, organizations and LFS successfully.

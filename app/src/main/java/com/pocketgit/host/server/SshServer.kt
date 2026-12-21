@@ -48,9 +48,9 @@ class PocketGitSshServer(
         // BC provider directly before any sshd class initialization.
         // Android ships a limited "BC" provider (com.android.org.bouncycastle)
         // that lacks X25519/SHA-256 services sshd needs. Replace it with the
-        // real BouncyCastle provider bundled with this app.
-        java.security.Security.removeProvider("BC")
-        java.security.Security.addProvider(org.bouncycastle.jce.provider.BouncyCastleProvider())
+        // real BouncyCastle provider bundled with this app (also shared with
+        // HTTPS certificate generation so provider order does not matter).
+        CertGenerator.ensureProviderRegistered()
         org.apache.sshd.common.util.security.SecurityUtils.registerSecurityProvider(
             org.apache.sshd.common.util.security.bouncycastle.BouncyCastleSecurityProviderRegistrar()
         )

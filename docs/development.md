@@ -83,6 +83,9 @@ sync, JGit, crypto or any other Java API surface; keep it at 0 errors.
   API-33-only `java.io` methods on Android 10-12.
 - `EdECPublicKey` / `EdECPoint` are API 33 classes. Keep `SshFingerprints`'
   Ed25519 branch reflective so the class still loads on Android 10-12.
+- Android's built-in provider also uses the name `BC`, but it is not the
+  bundled `BouncyCastleProvider`. Call `CertGenerator.ensureProviderRegistered()`
+  before BC crypto (it checks the provider class, not just the name).
 - After touching this surface, verify on an API 29 emulator: API 35 emulator
   tests will not catch a missing method.
 

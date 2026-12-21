@@ -77,7 +77,7 @@ More screenshots: [web repository](docs/screenshots/web-repository.png), [web ad
 
 **Current milestone: v1.2 — glass web UI, Swiss phone console, Git LFS, revocable backups.**
 
-- 39 JVM unit tests (38 pass, 1 env-gated skip) and a 105-check API/git/LFS end-to-end suite.
+- 40 JVM unit tests (39 pass, 1 env-gated skip) and a 105-check API/git/LFS end-to-end suite.
 - Verified on API 35 and API 29 (Android 10) emulators, Chrome at 1440 px and 390 px, real `git-lfs` 3.8.1, and a reboot auto-start test. Android lint is clean for minSdk 29. Details: [Testing](docs/testing.md).
 - The data model, API and compatibility notes are in [Architecture](docs/architecture.md) and [API reference](docs/api.md). Historical and deferred items: [Roadmap](docs/roadmap.md).
 

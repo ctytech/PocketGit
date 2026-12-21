@@ -54,6 +54,7 @@ class PocketGitService : Service() {
                 Log.i("PocketGit", "PocketGitServer.start() returned")
             } catch (e: Exception) {
                 Log.e("PocketGit", "PocketGitServer.start() failed", e)
+                container.logBuffer.log("ERROR", "Server start failed: ${e.message ?: e.javaClass.simpleName}")
             }
         }
         return START_STICKY
