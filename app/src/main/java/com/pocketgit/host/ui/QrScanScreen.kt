@@ -24,6 +24,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.zxing.*
 import com.google.zxing.common.HybridBinarizer
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -92,19 +94,17 @@ fun QrScanScreen(onScanned: (url: String, token: String) -> Unit, onCancel: () -
                     analysis.setAnalyzer(analyzerExecutor) { imageProxy ->
                         try {
                             val luminance = imageProxy.toLuminanceSource() ?: return@setAnalyzer
-                            val result = runCatching {
-                                MultiFormatReader().apply {
-                                    setHints(
-                                        EnumMap<DecodeHintType, Any>(DecodeHintType::class.java).apply {
-                                            put(DecodeHintType.POSSIBLE_FORMATS, listOf(BarcodeFormat.QR_CODE))
-                                        }
-                                    )
-                                }.decode(BinaryBitmap(HybridBinarizer(luminance)))
-                            }.getOrNull()
-                            if (result != null && scanned.compareAndSet(false, true)) {
-                                parsePairing(result.text)?.let { (url, token) ->
-                                    // Analyzer thread -> post navigation to main.
-                                    Handler(Looper.getMainLooper()).post { onScanned(url, token) }
+                            val decoded = decodeQr(luminance)
+                            if (decoded != null) {
+                                // Only lock out further scans once this QR is
+                                // actually a valid pairing payload. Setting
+                                // the flag for an unrelated QR used to make
+                                // the scanner ignore every later code.
+                                parsePairing(decoded)?.let { (url, token) ->
+                                    if (scanned.compareAndSet(false, true)) {
+                                        // Analyzer thread -> post navigation to main.
+                                        Handler(Looper.getMainLooper()).post { onScanned(url, token) }
+                                    }
                                 }
                             }
                         } finally {
@@ -135,19 +135,53 @@ fun QrScanScreen(onScanned: (url: String, token: String) -> Unit, onCancel: () -
     }
 }
 
+@Serializable
+data class PairingPayload(val type: String = "pocketgit-pair", val url: String, val token: String)
+
+/** Builds the exact JSON payload encoded in the pairing QR code. */
+fun pairingPayload(url: String, token: String): String =
+    Json { encodeDefaults = true }.encodeToString(PairingPayload(url = url, token = token))
+
 fun parsePairing(text: String): Pair<String, String>? = runCatching {
-    val json = Json { ignoreUnknownKeys = true }.parseToJsonElement(text).jsonObject
+    val json = Json { ignoreUnknownKeys = true }.parseToJsonElement(text.trim()).jsonObject
     val type = json["type"]?.jsonPrimitive?.contentOrNull
-    val url = json["url"]?.jsonPrimitive?.contentOrNull
-    val token = json["token"]?.jsonPrimitive?.contentOrNull
-    if (type == "pocketgit-pair" && !url.isNullOrBlank() && !token.isNullOrBlank()) url to token else null
+    val url = json["url"]?.jsonPrimitive?.contentOrNull?.trim()?.trimEnd('/')
+    val token = json["token"]?.jsonPrimitive?.contentOrNull?.trim()
+    if (type == "pocketgit-pair" && !url.isNullOrBlank() && !token.isNullOrBlank() &&
+        (url.startsWith("http://") || url.startsWith("https://"))
+    ) url to token else null
 }.getOrNull()
+
+/** Decode a QR code from a camera luminance source (pure ZXing, unit-testable). */
+internal fun decodeQr(luminance: LuminanceSource): String? = runCatching {
+    MultiFormatReader().apply {
+        setHints(
+            EnumMap<DecodeHintType, Any>(DecodeHintType::class.java).apply {
+                put(DecodeHintType.POSSIBLE_FORMATS, listOf(BarcodeFormat.QR_CODE))
+            }
+        )
+    }.decode(BinaryBitmap(HybridBinarizer(luminance))).text
+}.getOrNull()
+
+/** Decode a tightly packed 8-bit luminance image (used by tests and camera analysis). */
+internal fun decodeQrLuminance(data: ByteArray, width: Int, height: Int): String? =
+    decodeQr(PlanarYUVLuminanceSource(data, width, height, 0, 0, width, height, false))
 
 private fun ImageProxy.toLuminanceSource(): PlanarYUVLuminanceSource? {
     val plane = planes.firstOrNull() ?: return null
     if (plane.pixelStride != 1) return null
     val buffer = plane.buffer
-    val data = ByteArray(buffer.remaining())
-    buffer.get(data)
+    // The Y plane's rows can be padded (rowStride > width). Copy row by row
+    // so ZXing sees a tightly-packed width x height image instead of
+    // sheared rows (which made QR detection fail on some cameras).
+    val rowStride = plane.rowStride
+    if (rowStride < width) return null
+    val data = ByteArray(width * height)
+    val start = buffer.position()
+    for (row in 0 until height) {
+        if (start + row * rowStride + width > buffer.limit()) return null
+        buffer.position(start + row * rowStride)
+        buffer.get(data, row * width, width)
+    }
     return PlanarYUVLuminanceSource(data, width, height, 0, 0, width, height, false)
 }

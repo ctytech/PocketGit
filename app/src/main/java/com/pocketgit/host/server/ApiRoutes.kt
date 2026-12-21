@@ -2,6 +2,7 @@ package com.pocketgit.host.server
 
 import android.content.Context
 import com.pocketgit.host.auth.AuthService
+import com.pocketgit.host.backup.REPLICA_URL_HEADER
 import com.pocketgit.host.data.*
 import com.pocketgit.host.storage.StorageManager
 import com.pocketgit.host.util.Security
@@ -91,6 +92,9 @@ fun Route.apiRoutes(s: ServerServices) {
             post("/register") {
                 try {
                     val body = call.receive<RegisterRequest>()
+                    if (s.db.orgs().byName(body.username) != null) {
+                        return@post call.respond(HttpStatusCode.Conflict, ErrorDto("Username already taken"))
+                    }
                     val user = s.auth.registerWithInvite(body.inviteCode, body.username, body.password)
                     call.respond(HttpStatusCode.Created, s.userDto(user))
                 } catch (e: IllegalArgumentException) {
@@ -192,7 +196,7 @@ fun Route.apiRoutes(s: ServerServices) {
                         storagePath = s.storage.workingRoot.absolutePath,
                         safFolder = settings.get(StorageManager.KEY_SAF_LABEL),
                         version = "0.1.0",
-                        localUrl = "http://${localIpAddress()}:${settings.httpPort()}",
+                        localUrl = "${if (settings.httpsEnabled()) "https" else "http"}://${localIpAddress()}:${settings.httpPort()}",
                     )
                 )
             }
@@ -200,6 +204,18 @@ fun Route.apiRoutes(s: ServerServices) {
                 call.requireAdmin(s); call.requirePrimary(s)
                 val body = call.receive<UpdateServerRequest>()
                 val settings = s.db.settings()
+                if (body.httpPort != null && body.httpPort !in 1..65535) {
+                    throw ApiException(HttpStatusCode.BadRequest, "HTTP port must be 1-65535")
+                }
+                if (body.sshPort != null && body.sshPort !in 1..65535) {
+                    throw ApiException(HttpStatusCode.BadRequest, "SSH port must be 1-65535")
+                }
+                if (body.syncIntervalMinutes != null && body.syncIntervalMinutes !in 1..1440) {
+                    throw ApiException(HttpStatusCode.BadRequest, "Sync interval must be 1-1440 minutes")
+                }
+                if ((body.httpPort ?: settings.httpPort()) == (body.sshPort ?: settings.sshPort())) {
+                    throw ApiException(HttpStatusCode.BadRequest, "HTTP and SSH ports must differ")
+                }
                 body.httpPort?.let { settings.put(SettingEntity(SettingsKeys.HTTP_PORT, it.toString())) }
                 body.httpsEnabled?.let { settings.put(SettingEntity(SettingsKeys.HTTPS_ENABLED, it.toString())) }
                 body.sshPort?.let { settings.put(SettingEntity(SettingsKeys.SSH_PORT, it.toString())) }
@@ -222,7 +238,10 @@ fun Route.apiRoutes(s: ServerServices) {
                 )
                 call.respond(
                     HttpStatusCode.Created,
-                    PairingDto(url = "http://${localIpAddress()}:${s.db.settings().httpPort()}", token = token, expiresAt = expiresAt),
+                    PairingDto(
+                        url = "${if (s.db.settings().httpsEnabled()) "https" else "http"}://${localIpAddress()}:${s.db.settings().httpPort()}",
+                        token = token, expiresAt = expiresAt,
+                    ),
                 )
             }
             get("/logs") {
@@ -237,18 +256,35 @@ fun Route.apiRoutes(s: ServerServices) {
             (Security.parseAuthorization(request.headers[HttpHeaders.Authorization]) as? Security.AuthHeader.Bearer)?.token
 
         suspend fun ApplicationCall.requirePairingToken(): Boolean {
-            if (s.serverRole() != ServerRole.PRIMARY) return false
             val token = bearer() ?: return false
-            val expiresAt = s.db.settings().get(SettingsKeys.BACKUP_PAIRING_EXPIRES_AT)?.toLongOrNull() ?: 0L
-            if (expiresAt > 0 && expiresAt < System.currentTimeMillis()) return false
-            val hash = s.db.settings().get(SettingsKeys.BACKUP_PAIRING_TOKEN_HASH) ?: return false
-            return Security.constantTimeEquals(Security.hashSecret(token), hash)
+            return s.isValidPairingToken(token)
         }
 
         suspend fun ApplicationCall.requireReplicaToken(): Boolean {
             val token = bearer() ?: return false
-            val stored = s.db.settings().get(SettingsKeys.BACKUP_PRIMARY_TOKEN) ?: return false
-            return Security.constantTimeEquals(token, stored)
+            return s.isValidReplicaToken(token)
+        }
+
+        /**
+         * Record the replica's own LAN URL (sent as a header on sync
+         * requests) on the matching backup peer, so the primary can push
+         * "sync now" notifications after subsequent pushes.
+         */
+        suspend fun ApplicationCall.recordReplicaContact(token: String) {
+            val hash = Security.hashSecret(token)
+            val reported = request.headers[REPLICA_URL_HEADER]?.trim()?.trimEnd('/')
+            val safeUrl = reported?.takeIf {
+                (it.startsWith("http://") || it.startsWith("https://")) &&
+                    runCatching { java.net.URI(it).host }.getOrNull() != null
+            }
+            val now = System.currentTimeMillis()
+            s.db.backupPeers().all().filter { it.tokenHash == hash }.forEach { peer ->
+                s.db.backupPeers().update(peer.copy(
+                    url = safeUrl ?: peer.url,
+                    lastSyncAt = now,
+                    lastSyncOk = true,
+                ))
+            }
         }
 
         post("/sync-request") {
@@ -256,15 +292,21 @@ fun Route.apiRoutes(s: ServerServices) {
             val url = s.db.settings().get(SettingsKeys.BACKUP_PRIMARY_URL) ?: return@post call.respond(HttpStatusCode.InternalServerError)
             val token = s.db.settings().get(SettingsKeys.BACKUP_PRIMARY_TOKEN) ?: return@post call.respond(HttpStatusCode.InternalServerError)
             CoroutineScope(Dispatchers.IO).launch {
-                val ok = runCatching { s.sync.pullFromPrimary(url, token) }.isSuccess
+                val result = runCatching { s.sync.pullFromPrimary(url, token) }
+                val ok = result.isSuccess
                 s.db.settings().put(SettingEntity(SettingsKeys.BACKUP_LAST_SYNC_AT, System.currentTimeMillis().toString()))
                 s.db.settings().put(SettingEntity(SettingsKeys.BACKUP_LAST_SYNC_OK, ok.toString()))
-                s.logBuffer.log(if (ok) "INFO" else "ERROR", "Replica sync ${if (ok) "succeeded" else "failed"}")
+                s.logBuffer.log(
+                    if (ok) "INFO" else "ERROR",
+                    if (ok) "Replica sync succeeded (${result.getOrNull() ?: 0} repos)"
+                    else "Replica sync failed: ${result.exceptionOrNull()?.message ?: "unknown error"}",
+                )
             }
             call.respond(HttpStatusCode.Accepted)
         }
         get("/snapshot") {
             if (!call.requirePairingToken()) return@get call.respond(HttpStatusCode.Unauthorized, ErrorDto("Invalid backup token"))
+            call.recordReplicaContact(call.bearer() ?: "")
             call.respondText(s.sync.exportSnapshotJson(), ContentType.Application.Json)
         }
         get("/asset/{id}") {

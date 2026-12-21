@@ -53,16 +53,18 @@ PocketGit therefore uses a two-tier model, documented here instead of hidden:
    the Room database. All JGit operations and all live reads/writes happen
    here. This is what makes git correct and testable.
 2. **SAF folder (user-visible, shared)**: the folder picked in the setup
-   wizard. After every repo creation, push, merge, and deletion, the bare
-   repo directory is mirrored to the SAF folder via `DocumentFile` copies.
-   DB snapshots and release assets are also written there. On startup the
-   mirror is reconciled: repos present only in the SAF folder are copied
-   back into the working store.
+   wizard. After repo creation, archive upload, fork sync, PR merges and
+   pushes, the bare repo directory is mirrored to the SAF folder via
+   `DocumentFile` copies. Uploaded release assets are mirrored too.
+   Mirroring is best-effort; deletion does not currently clean the SAF
+   copy, and there is no automatic startup restore (the unused
+   `restoreRepoFromSaf` helper can copy a repo back). The working store is
+   authoritative.
 
-The phone GUI shows both locations and the last mirror result. If no SAF
-folder is picked, the working store still works; mirroring is skipped.
-This is a known limitation of combining SAF with JGit, not a claim that
-git runs directly on SAF files.
+The phone GUI shows both locations. If no SAF folder is picked, the
+working store still works; mirroring is skipped. This is a known
+limitation of combining SAF with JGit, not a claim that git runs directly
+on SAF files.
 
 ## Data model (Room)
 
@@ -75,20 +77,41 @@ HTTPS flag, SSH port, sync interval, server role, backup credentials).
 Passwords are PBKDF2-HMAC-SHA256 with per-user salt. PATs, invite codes,
 and session tokens are stored as SHA-256 hashes. Git HTTP accepts Basic
 auth with either the password or a PAT (as password or Bearer). SSH accepts
-password auth and public-key auth against the SSH keys table.
+password auth and public-key auth against the SSH keys table. Sessions are
+device-local: they are not part of the snapshot and are cleared when a
+replica imports one (the old user ids would no longer be valid).
 
 ## Backup sync
 
 - Pairing: primary generates a random token, stores it in `backup_peers`,
-  and displays a QR code encoding `{url, token}`. The replica stores the
-  primary URL + token and sets role `REPLICA`.
-- Pull (replica -> primary): after a push on the primary, the primary sends
-  `POST /backup/v1/sync-request` to each replica; replicas also pull every
-  `syncIntervalMinutes` (default 5). A pull fetches each repo over HTTP git
-  (backup token as Basic password) and imports a DB snapshot from
-  `GET /backup/v1/snapshot`.
+  and displays a QR code encoding `{type:"pocketgit-pair",url,token}`.
+  The pairing URL uses `https://` when HTTPS is enabled. `localIpAddress()`
+  prefers Wi-Fi/Ethernet over cellular (rmnet/ccmni) and falls back to
+  Tailscale/tun. The replica stores the primary URL + token and sets role
+  `REPLICA`. URL and token are validated before a node pairs.
+- Replica read access: the unexpired pairing token is accepted as a
+  read-only git HTTP credential for `git-upload-pack` (Bearer token, or
+  Basic with `backup:<token>` as password). This covers private and
+  org-owned repositories; receive-pack still requires a real user with
+  write access. Git HTTP resolves owners through `ServerServices.findRepo`,
+  so org-namespace repos work over HTTP as well as SSH. The token also
+  authenticates the `/backup/v1/*` snapshot, asset and status routes.
+- Push notification: replica sync requests carry the replica's own base URL
+  in `X-PocketGit-Replica-Url`; the primary records it on the matching
+  backup peer (and `lastSyncAt`). After every push the primary sends
+  `POST /backup/v1/sync-request` to each paired replica URL. Replicas also
+  pull every `syncIntervalMinutes` (default 5) and can use "Sync now".
+- Pull: snapshot JSON first, then every repo over HTTP git, then snapshot
+  import in one transaction, then missing release-asset files. An empty
+  repository advertises no refs; the replica still creates the bare repo
+  and its default-branch HEAD and continues instead of failing the sync.
+  The raw-socket upload-pack client trusts the primary's self-signed HTTPS
+  certificate (the token is still required; LAN/Tailscale only).
 - Primary wins: snapshot import replaces local rows by primary key in a
-  transaction. Replicas reject pushes (HTTP and SSH) while they are replicas.
+  transaction. Device-local settings (role, primary URL/token, ports) are
+  not part of the snapshot; sessions are cleared on import because their
+  user ids would otherwise point at different snapshot users. Replicas
+  reject pushes (HTTP and SSH) while they are replicas.
 - Promotion: a replica's phone GUI "Promote to primary" flips its role and
   tries to notify the old primary (`POST /backup/v1/demote`), which flips
   itself to replica. Promotion is manual — no automatic failover, to avoid
@@ -156,5 +179,12 @@ extracts the archive, commits, and pushes back.
 
 No screenshot inspection is used. Verification is: `./gradlew test` /
 `assembleDebug`, emulator install, `curl` against the running server,
-real `git clone`/`push` via `adb reverse`, and `uiautomator dump` hierarchy
+real `git clone`/`push` via `adb forward`, and `uiautomator dump` hierarchy
 assertions for the Compose GUI. See `TESTING.md` and `scripts/verify.sh`.
+
+After the v1.1 hardening round: 33 unit tests pass (1 env-gated live JGit
+clone skipped), `scripts/e2e_api.py` passes 82 API/git checks, and a two-
+emulator run (primary + cloned replica AVD) verified QR-equivalent pairing,
+sync of 24 public/private/org/empty repos plus an equal DB snapshot,
+push-triggered replica pulls, HTTPS re-pairing, SSH clone/push, and
+promotion with the old primary demoted to replica.

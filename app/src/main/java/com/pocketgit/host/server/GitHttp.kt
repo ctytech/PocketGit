@@ -32,20 +32,28 @@ import java.io.ByteArrayOutputStream
 fun Route.gitHttpRoutes(
     git: GitService,
     auth: AuthService,
-    users: UserDao,
-    repos: RepoDao,
+    findRepo: suspend (owner: String, repoName: String) -> RepoEntity?,
+    isValidBackupToken: suspend (String) -> Boolean,
     settings: SettingsDao,
     onPush: suspend (repoId: Long, owner: String, repo: String, summary: String) -> Unit,
 ) {
-    suspend fun ApplicationCall.findRepo(owner: String, repoName: String): RepoEntity? {
-        val ownerUser = users.byUsername(owner) ?: return null
-        return repos.byOwnerAndName(ownerUser.id, repoName)
-    }
-
     suspend fun ApplicationCall.currentUser(): com.pocketgit.host.data.UserEntity? =
         auth.authenticateGit(Security.parseAuthorization(request.headers[HttpHeaders.Authorization]))
 
+    fun ApplicationCall.credentialToken(): String? =
+        when (val h = Security.parseAuthorization(request.headers[HttpHeaders.Authorization])) {
+            is Security.AuthHeader.Bearer -> h.token
+            is Security.AuthHeader.Basic -> h.secret
+            null -> null
+        }
+
     suspend fun ApplicationCall.requireView(repo: RepoEntity): Boolean {
+        // A paired replica fetches every repo, including private and
+        // org-owned ones, using the pairing token from the QR code. This
+        // grant is read-only: requireWrite below still demands a real user
+        // with write access (and the pairing token can never authenticate
+        // as a user).
+        credentialToken()?.let { token -> if (isValidBackupToken(token)) return true }
         val user = currentUser()
         return auth.canView(user, repo)
     }
@@ -65,7 +73,7 @@ fun Route.gitHttpRoutes(
         val rawRepo = call.parameters["repo"] ?: return@get call.respond(HttpStatusCode.BadRequest)
         if (!rawRepo.endsWith(".git")) return@get call.respond(HttpStatusCode.NotFound)
         val repoName = rawRepo.removeSuffix(".git")
-        val repo = call.findRepo(owner, repoName) ?: return@get call.respond(HttpStatusCode.NotFound, mapOf("error" to "Repository not found"))
+        val repo = findRepo(owner, repoName) ?: return@get call.respond(HttpStatusCode.NotFound, mapOf("error" to "Repository not found"))
         val service = call.request.queryParameters["service"]
             ?: return@get call.respond(HttpStatusCode.BadRequest, mapOf("error" to "Missing service parameter"))
         if (service != "git-upload-pack" && service != "git-receive-pack") {
@@ -111,7 +119,7 @@ fun Route.gitHttpRoutes(
         val rawRepo = call.parameters["repo"] ?: return@post call.respond(HttpStatusCode.BadRequest)
         if (!rawRepo.endsWith(".git")) return@post call.respond(HttpStatusCode.NotFound)
         val repoName = rawRepo.removeSuffix(".git")
-        val repo = call.findRepo(owner, repoName) ?: return@post call.respond(HttpStatusCode.NotFound, mapOf("error" to "Repository not found"))
+        val repo = findRepo(owner, repoName) ?: return@post call.respond(HttpStatusCode.NotFound, mapOf("error" to "Repository not found"))
         val action = call.parameters["action"] ?: return@post call.respond(HttpStatusCode.NotFound)
         val isUpload = action == "git-upload-pack"
         val isReceive = action == "git-receive-pack"

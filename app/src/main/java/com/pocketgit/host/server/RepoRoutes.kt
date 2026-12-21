@@ -146,6 +146,7 @@ fun Route.repoRoutes(s: ServerServices) {
                 val (repo, _) = call.repoOr404(call.parameters["owner"]!!, call.parameters["repo"]!!)
                 val user = call.requireUser(s)
                 call.requirePrimary(s)
+                call.requireViewRepo(s, repo)
                 s.db.watches().insert(WatchEntity(user.id, repo.id))
                 call.respond(WatchStatusDto(true))
             }
@@ -153,6 +154,7 @@ fun Route.repoRoutes(s: ServerServices) {
                 val (repo, _) = call.repoOr404(call.parameters["owner"]!!, call.parameters["repo"]!!)
                 val user = call.requireUser(s)
                 call.requirePrimary(s)
+                call.requireViewRepo(s, repo)
                 s.db.watches().delete(user.id, repo.id)
                 call.respond(WatchStatusDto(false))
             }
@@ -413,6 +415,13 @@ fun Route.repoRoutes(s: ServerServices) {
                 for (name in body.labels) s.db.labels().addToIssue(IssueLabelEntity(issue.id, name))
                 call.respond(HttpStatusCode.NoContent)
             }
+            get("/issues/{number}/labels") {
+                val (repo, _) = call.repoOr404(call.parameters["owner"]!!, call.parameters["repo"]!!)
+                call.requireViewRepo(s, repo)
+                val issue = s.db.issues().byRepo(repo.id).firstOrNull { it.number == (call.parameters["number"]?.toIntOrNull() ?: -1) }
+                    ?: return@get call.respond(HttpStatusCode.NotFound, ErrorDto("Issue not found"))
+                call.respond(s.db.labels().forIssue(issue.id))
+            }
             get("/labels") {
                 val (repo, _) = call.repoOr404(call.parameters["owner"]!!, call.parameters["repo"]!!)
                 call.requireViewRepo(s, repo)
@@ -578,6 +587,12 @@ fun Route.repoRoutes(s: ServerServices) {
                 val (repo, owner) = call.repoOr404(call.parameters["owner"]!!, call.parameters["repo"]!!)
                 val user = call.requireWriteRepo(s, repo)
                 val body = call.receive<CreateReleaseRequest>()
+                if (body.tag.isBlank()) {
+                    return@post call.respond(HttpStatusCode.BadRequest, ErrorDto("Tag is required"))
+                }
+                if (s.db.releases().byTag(repo.id, body.tag) != null) {
+                    return@post call.respond(HttpStatusCode.Conflict, ErrorDto("A release for tag '${body.tag}' already exists"))
+                }
                 runCatching { s.git.createTag(owner, repo.name, body.tag, repo.defaultBranch) }
                 val id = s.db.releases().insert(
                     ReleaseEntity(repoId = repo.id, authorId = user.id, tag = body.tag, name = body.name, body = body.body)
@@ -606,9 +621,19 @@ fun Route.repoRoutes(s: ServerServices) {
                 var stored: ReleaseAssetDto? = null
                 multipart.forEachPart { part ->
                     if (part is PartData.FileItem) {
-                        val filename = part.originalFileName ?: "asset.bin"
-                        val relative = "${repo.id}/${release.id}/$filename"
-                        val dest = java.io.File(s.storage.assetsRoot, relative)
+                        // Never trust the multipart filename: strip any path
+                        // components so an uploaded name cannot escape the
+                        // release-assets directory. Prefix the storage path
+                        // to keep same-named assets from overwriting.
+                        val filename = java.io.File(
+                            (part.originalFileName ?: "asset.bin").replace('\\', '/')
+                        ).name.trim().takeIf { it.isNotEmpty() && it != "." && it != ".." } ?: "asset.bin"
+                        val relative = "${repo.id}/${release.id}/${System.currentTimeMillis()}-$filename"
+                        val dest = java.io.File(s.storage.assetsRoot, relative).canonicalFile
+                        if (!dest.path.startsWith(s.storage.assetsRoot.canonicalPath + java.io.File.separator)) {
+                            part.dispose()
+                            return@forEachPart
+                        }
                         dest.parentFile?.mkdirs()
                         dest.writeBytes(part.provider().readRemaining().readByteArray())
                         val id = s.db.releases().insertAsset(
@@ -625,7 +650,13 @@ fun Route.repoRoutes(s: ServerServices) {
             get("/releases/{tag}/assets/{assetId}/download") {
                 val (repo, _) = call.repoOr404(call.parameters["owner"]!!, call.parameters["repo"]!!)
                 call.requireViewRepo(s, repo)
-                val asset = s.db.releases().assetById(call.parameters["assetId"]?.toLongOrNull() ?: return@get call.respond(HttpStatusCode.BadRequest))
+                val release = s.db.releases().byTag(repo.id, call.parameters["tag"]!!)
+                    ?: return@get call.respond(HttpStatusCode.NotFound, ErrorDto("Release not found"))
+                val assetId = call.parameters["assetId"]?.toLongOrNull()
+                    ?: return@get call.respond(HttpStatusCode.BadRequest)
+                // Scope the lookup to this release (and therefore this repo)
+                // instead of trusting a global asset id.
+                val asset = s.db.releases().assets(release.id).firstOrNull { it.id == assetId }
                     ?: return@get call.respond(HttpStatusCode.NotFound, ErrorDto("Asset not found"))
                 val file = java.io.File(s.storage.assetsRoot, asset.storagePath)
                 if (!file.exists()) return@get call.respond(HttpStatusCode.NotFound, ErrorDto("Asset file missing"))
@@ -650,7 +681,12 @@ fun Route.repoRoutes(s: ServerServices) {
             delete("/webhooks/{id}") {
                 val (repo, _) = call.repoOr404(call.parameters["owner"]!!, call.parameters["repo"]!!)
                 call.requireManageRepo(s, repo)
-                s.db.webhooks().delete(call.parameters["id"]?.toLongOrNull() ?: throw ApiException(HttpStatusCode.BadRequest, "Invalid id"))
+                val id = call.parameters["id"]?.toLongOrNull() ?: throw ApiException(HttpStatusCode.BadRequest, "Invalid id")
+                val hook = s.db.webhooks().byId(id)
+                if (hook == null || hook.repoId != repo.id) {
+                    return@delete call.respond(HttpStatusCode.NotFound, ErrorDto("Webhook not found"))
+                }
+                s.db.webhooks().delete(id)
                 call.respond(HttpStatusCode.NoContent)
             }
         }

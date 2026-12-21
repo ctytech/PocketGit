@@ -204,7 +204,7 @@ fun BackupScreen(viewModel: MainViewModel, nav: NavHostController) {
             Text("Act as primary", fontWeight = FontWeight.Bold)
             Button(onClick = viewModel::generatePairing) { Text("Generate pairing QR code") }
             pairing?.let { p ->
-                val payload = """{"type":"pocketgit-pair","url":"${p.url}","token":"${p.token}"}"""
+                val payload = pairingPayload(p.url, p.token)
                 val bitmap = remember(payload) { QrCode.encode(payload) }
                 Image(bitmap.asImageBitmap(), contentDescription = "Backup pairing QR code")
                 Text("URL: ${p.url}")

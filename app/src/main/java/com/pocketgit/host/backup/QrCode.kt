@@ -12,7 +12,9 @@ object QrCode {
     fun encode(content: String, sizePx: Int = 512): Bitmap {
         val hints = EnumMap<EncodeHintType, Any>(EncodeHintType::class.java).apply {
             put(EncodeHintType.CHARACTER_SET, "UTF-8")
-            put(EncodeHintType.MARGIN, 1)
+            // Spec quiet zone: 4 modules; a 1-module margin can make the
+            // code hard or impossible for another phone's camera to decode.
+            put(EncodeHintType.MARGIN, 4)
         }
         val matrix = QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, sizePx, sizePx, hints)
         val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)

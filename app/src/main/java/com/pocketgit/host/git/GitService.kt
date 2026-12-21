@@ -202,9 +202,17 @@ class GitService(private val root: File) {
                         .call()
                 }
                 val repoObj = git.repository
-                val from = repoObj.resolve("$baseBranch^{commit}") ?: throw GitException("Ref '$baseBranch' not found")
-                val toRef = if (headOwner == baseOwner && headRepo == baseRepo) headBranch else "refs/remotes/fork/$headBranch"
-                val to = repoObj.resolve("$toRef^{commit}") ?: throw GitException("Head branch '$headBranch' not found")
+                val from = repoObj.resolve("$baseBranch^{commit}")
+                    ?: repoObj.resolve("refs/remotes/origin/$baseBranch^{commit}")
+                    ?: throw GitException("Ref '$baseBranch' not found")
+                val to = if (headOwner == baseOwner && headRepo == baseRepo) {
+                    // A clone only creates a local branch for the default
+                    // branch; other branches are remote-tracking only.
+                    repoObj.resolve("$headBranch^{commit}")
+                        ?: repoObj.resolve("refs/remotes/origin/$headBranch^{commit}")
+                } else {
+                    repoObj.resolve("refs/remotes/fork/$headBranch^{commit}")
+                } ?: throw GitException("Head branch '$headBranch' not found")
                 RevWalk(repoObj).use { walk ->
                     val entries = DiffFormatter(java.io.OutputStream.nullOutputStream()).apply { setRepository(repoObj) }
                         .scan(walk.parseCommit(from).tree, walk.parseCommit(to).tree)

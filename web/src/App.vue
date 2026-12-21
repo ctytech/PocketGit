@@ -22,7 +22,9 @@
     </div>
   </header>
   <main class="container">
-    <router-view />
+    <!-- Key by full path so navigating between repos (same route
+         component with different params) always reloads its data. -->
+    <router-view :key="$route.fullPath" />
   </main>
   <footer class="footer">PocketGit — self-hosted on an Android phone. MIT licensed.</footer>
 </template>

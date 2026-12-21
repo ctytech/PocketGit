@@ -11,6 +11,15 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
+import java.security.SecureRandom
+import java.security.cert.X509Certificate
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.HostnameVerifier
+import javax.net.ssl.SSLContext
+import javax.net.ssl.X509TrustManager
+
+/** Replica -> primary header carrying the replica's own base URL for push notifications. */
+const val REPLICA_URL_HEADER = "X-PocketGit-Replica-Url"
 
 /**
  * Primary <-> replica backup.
@@ -57,6 +66,39 @@ class SyncEngine(
     private val assetsRoot: File,
 ) {
 
+    /**
+     * HTTPS is optional and uses a self-signed certificate generated on the
+     * primary. The replica has no way to add that certificate to Android's
+     * system trust store, so accept it on this HTTP(S) sync channel (the
+     * token is still required, and the channel is LAN/Tailscale-only).
+     */
+    private val syncSslContext: SSLContext by lazy {
+        val trustAll = object : X509TrustManager {
+            override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+            override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+            override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+        }
+        SSLContext.getInstance("TLS").apply { init(null, arrayOf(trustAll), SecureRandom()) }
+    }
+
+    private fun openConnection(url: String): HttpURLConnection {
+        val conn = URL(url).openConnection() as HttpURLConnection
+        if (conn is HttpsURLConnection) {
+            conn.sslSocketFactory = syncSslContext.socketFactory
+            conn.hostnameVerifier = HostnameVerifier { _, _ -> true }
+        }
+        return conn
+    }
+
+    /** This replica's own reachable base URL, sent so the primary can notify it after pushes. */
+    private suspend fun replicaSelfUrl(): String? {
+        val port = db.settings().httpPort()
+        val ip = com.pocketgit.host.server.localIpAddress()
+        if (ip == "127.0.0.1") return null
+        val scheme = if (db.settings().httpsEnabled()) "https" else "http"
+        return "$scheme://$ip:$port"
+    }
+
     suspend fun exportSnapshot(): SnapshotDto = SnapshotDto(
         exportedAt = System.currentTimeMillis(),
         users = db.snapshot().usersAll(),
@@ -91,6 +133,10 @@ class SyncEngine(
         val snap = SnapshotJson.decodeFromString<SnapshotDto>(json)
         db.withTransaction {
             // Wipe all synced tables (no FK constraints, but keep tidy order).
+            // Sessions are device-local (not part of the snapshot) and would
+            // otherwise still refer to the replica's old user ids after the
+            // users table is replaced — clear them so everyone logs in again.
+            db.snapshot().sessionsDeleteAll()
             db.snapshot().usersDeleteAll()
             db.snapshot().invitesDeleteAll()
             db.snapshot().tokensDeleteAll()
@@ -145,7 +191,8 @@ class SyncEngine(
 
     suspend fun pullFromPrimary(primaryUrl: String, token: String): Int {
         val base = primaryUrl.trimEnd('/')
-        val snapshotJson = httpGet("$base/backup/v1/snapshot", token) ?: error("Snapshot request failed")
+        val selfUrl = replicaSelfUrl()
+        val snapshotJson = httpGet("$base/backup/v1/snapshot", token, selfUrl) ?: error("Snapshot request failed")
         val snap = SnapshotJson.decodeFromString<SnapshotDto>(snapshotJson)
 
         // Resolve owners from the snapshot, not the local DB: a fresh
@@ -157,7 +204,7 @@ class SyncEngine(
                 ?: continue
             val dir = git.repoDir(owner, repo.name)
             android.util.Log.i("PocketGit", "Sync: fetching $owner/${repo.name} -> $dir")
-            fetchRepoRaw(base, owner, repo.name, token, dir)
+            fetchRepoRaw(base, owner, repo.name, token, dir, repo.defaultBranch, selfUrl)
             android.util.Log.i("PocketGit", "Sync: fetched $owner/${repo.name}")
         }
 
@@ -167,7 +214,7 @@ class SyncEngine(
         for (asset in snap.releaseAssets) {
             val dest = File(assetsRoot, asset.storagePath)
             if (dest.exists()) continue
-            val bytes = httpGetBytes("$base/backup/v1/asset/${asset.id}", token) ?: continue
+            val bytes = httpGetBytes("$base/backup/v1/asset/${asset.id}", token, selfUrl) ?: continue
             dest.parentFile?.mkdirs()
             dest.writeBytes(bytes)
         }
@@ -182,11 +229,28 @@ class SyncEngine(
      * info/refs, POST want lines (no side-band), import the packfile with
      * PackParser, then force-update refs.
      */
-    private fun fetchRepoRaw(base: String, owner: String, repoName: String, token: String, dir: File) {
-        val refsBody = httpGet("$base/$owner/$repoName.git/info/refs?service=git-upload-pack", token)
+    private fun fetchRepoRaw(
+        base: String, owner: String, repoName: String, token: String, dir: File,
+        defaultBranch: String, replicaUrl: String?,
+    ) {
+        val refsBody = httpGet("$base/$owner/$repoName.git/info/refs?service=git-upload-pack", token, replicaUrl)
             ?: error("info/refs request failed for $owner/$repoName")
         val (refs, headTarget) = parseAdvertisedRefs(refsBody.toByteArray(Charsets.UTF_8))
-        require(refs.isNotEmpty()) { "No refs advertised for $owner/$repoName" }
+
+        if (!git.exists(owner, repoName)) {
+            dir.parentFile?.mkdirs()
+            org.eclipse.jgit.api.Git.init().setBare(true).setDirectory(dir).call().use { }
+        }
+        val headRefName = headTarget ?: "refs/heads/$defaultBranch"
+        if (refs.isEmpty()) {
+            // An empty repository (created without a README) advertises no
+            // refs. Create the local bare repo and its HEAD anyway instead
+            // of failing the whole replica sync.
+            org.eclipse.jgit.storage.file.FileRepositoryBuilder.create(dir).use { repo ->
+                repo.updateRef(org.eclipse.jgit.lib.Constants.HEAD).link(headRefName)
+            }
+            return
+        }
 
         // Want every advertised tip (deduped); no `have` lines, so the
         // server sends a complete pack. No side-band capability, so the
@@ -201,15 +265,11 @@ class SyncEngine(
             appendPacket("done\n")
         }.toByteArray(Charsets.US_ASCII)
 
-        val packBytes = postUploadPack(base, owner, repoName, token, request)
+        val packBytes = postUploadPack(base, owner, repoName, token, request, replicaUrl)
         require(packBytes.size >= 4 && String(packBytes.copyOfRange(0, 4), Charsets.US_ASCII) == "PACK") {
             "Upload-pack response is not a packfile"
         }
 
-        if (!git.exists(owner, repoName)) {
-            dir.parentFile?.mkdirs()
-            org.eclipse.jgit.api.Git.init().setBare(true).setDirectory(dir).call().use { }
-        }
         val repository = org.eclipse.jgit.storage.file.FileRepositoryBuilder.create(dir)
         repository.use { repo ->
             val inserter = repo.newObjectInserter()
@@ -227,9 +287,7 @@ class SyncEngine(
                 update.setForceUpdate(true)
                 update.forceUpdate()
             }
-            if (headTarget != null) {
-                repo.updateRef(org.eclipse.jgit.lib.Constants.HEAD).link(headTarget)
-            }
+            repo.updateRef(org.eclipse.jgit.lib.Constants.HEAD).link(headRefName)
         }
     }
 
@@ -269,11 +327,14 @@ class SyncEngine(
     }
 
     /** POST the want request over a raw socket (no Expect: 100-continue) and return the packfile bytes. */
-    private fun postUploadPack(base: String, owner: String, repoName: String, token: String, request: ByteArray): ByteArray {
+    private fun postUploadPack(
+        base: String, owner: String, repoName: String, token: String, request: ByteArray,
+        replicaUrl: String?,
+    ): ByteArray {
         val uri = URI("$base/$owner/$repoName.git/git-upload-pack")
         val port = uri.port.takeIf { it > 0 } ?: if (uri.scheme == "https") 443 else 80
         val socket: java.net.Socket = if (uri.scheme == "https") {
-            javax.net.ssl.SSLSocketFactory.getDefault().createSocket()
+            syncSslContext.socketFactory.createSocket()
         } else {
             java.net.Socket()
         }
@@ -285,6 +346,7 @@ class SyncEngine(
                 appendLine("POST ${uri.path} HTTP/1.1")
                 appendLine("Host: ${uri.host}:${port}")
                 appendLine("Authorization: Basic $auth")
+                if (replicaUrl != null) appendLine("$REPLICA_URL_HEADER: $replicaUrl")
                 appendLine("Content-Type: application/x-git-upload-pack-request")
                 appendLine("Content-Length: ${request.size}")
                 appendLine("Connection: close")
@@ -327,7 +389,7 @@ class SyncEngine(
 
     fun notifyReplica(replicaUrl: String, token: String) {
         runCatching {
-            val conn = URL(replicaUrl.trimEnd('/') + "/backup/v1/sync-request").openConnection() as HttpURLConnection
+            val conn = openConnection(replicaUrl.trimEnd('/') + "/backup/v1/sync-request")
             conn.requestMethod = "POST"
             conn.connectTimeout = 5000
             conn.readTimeout = 5000
@@ -341,7 +403,7 @@ class SyncEngine(
 
     fun demoteOldPrimary(oldPrimaryUrl: String, token: String) {
         runCatching {
-            val conn = URL(oldPrimaryUrl.trimEnd('/') + "/backup/v1/demote").openConnection() as HttpURLConnection
+            val conn = openConnection(oldPrimaryUrl.trimEnd('/') + "/backup/v1/demote")
             conn.requestMethod = "POST"
             conn.connectTimeout = 5000
             conn.readTimeout = 5000
@@ -353,25 +415,25 @@ class SyncEngine(
         }
     }
 
-    private fun httpGet(url: String, token: String): String? = runCatching {
-        val conn = URL(url).openConnection() as HttpURLConnection
+    private fun httpGet(url: String, token: String, replicaUrl: String? = null): String? = runCatching {
+        val conn = openConnection(url)
         conn.requestMethod = "GET"
         conn.connectTimeout = 10000
         conn.readTimeout = 30000
         conn.setRequestProperty("Authorization", "Bearer $token")
+        if (replicaUrl != null) conn.setRequestProperty(REPLICA_URL_HEADER, replicaUrl)
         if (conn.responseCode !in 200..299) return@runCatching null
         conn.inputStream.readAllBytes().toString(Charsets.UTF_8)
     }.getOrNull()
 
-    private fun httpGetBytes(url: String, token: String): ByteArray? = runCatching {
-        val conn = URL(url).openConnection() as HttpURLConnection
+    private fun httpGetBytes(url: String, token: String, replicaUrl: String? = null): ByteArray? = runCatching {
+        val conn = openConnection(url)
         conn.requestMethod = "GET"
         conn.connectTimeout = 10000
         conn.readTimeout = 30000
         conn.setRequestProperty("Authorization", "Bearer $token")
+        if (replicaUrl != null) conn.setRequestProperty(REPLICA_URL_HEADER, replicaUrl)
         if (conn.responseCode !in 200..299) return@runCatching null
         conn.inputStream.readAllBytes()
     }.getOrNull()
 }
-
-

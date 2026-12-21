@@ -338,6 +338,8 @@ export const api = {
   adminCreateInvite: () =>
     request<{ id: number; code: string; expiresAt: number }>('/admin/invites', { method: 'POST', body: '{}' }),
   adminServer: () => request<ServerStatus>('/admin/server'),
+  adminUpdateServer: (body: { httpPort?: number; httpsEnabled?: boolean; sshPort?: number; syncIntervalMinutes?: number }) =>
+    request<void>('/admin/server', { method: 'PATCH', body: JSON.stringify(body) }),
   adminBackup: () =>
     request<Array<{ id: number; label: string; url: string; pairedAt: number; lastSyncAt: number | null; lastSyncOk: boolean | null }>>('/admin/backup'),
   adminGeneratePairing: () =>

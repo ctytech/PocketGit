@@ -10,6 +10,19 @@
     </template>
   </section>
 
+  <section class="card" v-if="server">
+    <h2>Server settings</h2>
+    <form @submit.prevent="saveServerSettings" class="row">
+      <label>HTTP port <input v-model.number="settings.httpPort" type="number" style="width: 6rem" /></label>
+      <label>SSH port <input v-model.number="settings.sshPort" type="number" style="width: 6rem" /></label>
+      <label>Sync interval (minutes) <input v-model.number="settings.syncIntervalMinutes" type="number" style="width: 6rem" /></label>
+      <label><input type="checkbox" v-model="settings.httpsEnabled" style="width: auto" /> HTTPS (self-signed)</label>
+      <button type="submit">Save settings</button>
+    </form>
+    <p class="muted">Port and HTTPS changes take effect after restarting the server from the phone GUI.</p>
+    <p v-if="settingsMessage" class="muted">{{ settingsMessage }}</p>
+  </section>
+
   <section class="card">
     <h2>Users</h2>
     <table>
@@ -69,14 +82,35 @@ const logs = ref<Array<{ time: number; level: string; message: string }>>([])
 const lastCode = ref('')
 const pairing = ref<{ url: string; token: string; expiresAt: number } | null>(null)
 const error = ref('')
+const settings = ref({ httpPort: 8080, sshPort: 2222, syncIntervalMinutes: 5, httpsEnabled: false })
+const settingsMessage = ref('')
 
 async function reload() {
   try {
     ;[users.value, invites.value, server.value, peers.value, logs.value] = await Promise.all([
       api.adminUsers(), api.adminInvites(), api.adminServer(), api.adminBackup(), api.adminLogs(),
     ])
+    if (server.value) {
+      settings.value = {
+        httpPort: server.value.httpPort,
+        sshPort: server.value.sshPort,
+        syncIntervalMinutes: server.value.syncIntervalMinutes,
+        httpsEnabled: server.value.httpsEnabled,
+      }
+    }
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'Failed to load admin data'
+  }
+}
+
+async function saveServerSettings() {
+  settingsMessage.value = ''
+  try {
+    await api.adminUpdateServer(settings.value)
+    settingsMessage.value = 'Settings saved. Restart the server from the phone GUI to apply port/HTTPS changes.'
+    await reload()
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : 'Could not save server settings'
   }
 }
 

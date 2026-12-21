@@ -15,8 +15,8 @@ libraries — all hosting, auth, UI, and backup logic is PocketGit's own.
 - **Web GUI (Vue 3 + TypeScript + Vite, one SPA)** served by the embedded
   server: visitor view (public repos), signed-in user view (repos, issues,
   pull requests, releases, search, SSH keys, personal access tokens), and a
-  full remote admin view (users, invites, repos, server settings, backup,
-  webhooks).
+  remote admin view (users, invites, server settings, backup pairing, logs).
+  The REST API also exposes webhooks, releases, org teams and repo admin.
 - **Git access**: smart HTTP, SSH (configurable port, keys + password), and
   web zip/tar.gz upload.
 - **Features (v1)**: public/private repos, file browsing, README, commit
@@ -58,13 +58,27 @@ browser on the same LAN/VPN.
 |---|---|
 | `app/` | Android app: Compose GUI, foreground service, embedded Ktor server, JGit git engine, Room database, sshd, backup sync |
 | `web/` | Vue 3 + TypeScript + Vite single-page app (visitor + user + admin) |
-| `docs/` | Architecture and API details |
-| `scripts/` | Verification scripts (build, emulator, HTTP/git smoke tests, UI dumps) |
+| `README.md`, `ARCHITECTURE.md`, `API.md`, `TESTING.md`, `ROADMAP.md` | Project documentation |
+| `scripts/` | Verification scripts (build, emulator, HTTP/git smoke tests, API E2E, UI dumps) |
 
 ## Status
 
-See `ROADMAP.md` for what is in v1 and what is deferred (forks, stars/watch,
-activity feed, organizations/teams).
+See `ROADMAP.md` for what is in v1 and what is deferred. The post-v1.1
+hardening round fixed QR-pairing replica sync for private, org-owned and
+empty repositories, made the pairing URL and sync transport work with
+HTTPS, wired push-triggered replica notifications, and fixed several API
+gaps found by the end-to-end suite.
+
+## Testing
+
+```sh
+./gradlew :app:testDebugUnitTest     # unit tests (one env-gated test skipped)
+(cd web && npm run build)             # TypeScript check + SPA build
+python3 scripts/e2e_api.py            # 80+ API/git checks against a running server
+```
+
+See `TESTING.md` for the emulator setup, the two-device QR-pairing test and
+the HTTPS/SSH checks.
 
 ## License
 

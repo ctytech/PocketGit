@@ -4,6 +4,9 @@ Base path: `/api/v1`. JSON bodies. Web UI authenticates with the
 `pocketgit_session` cookie (set on login). The same endpoints also accept
 `Authorization: Bearer <PAT>` for API clients. Git HTTP (`/<owner>/<repo>.git/*`)
 is separate and uses Basic auth (password or PAT) — see `ARCHITECTURE.md`.
+The primary's pairing token is also accepted for git HTTP `git-upload-pack`
+(`Authorization: Bearer <token>`, or Basic with any username and the token
+as password) on private and org-owned repos; it is read-only and cannot push.
 
 All timestamps are epoch millis. Errors are `{ "error": "<message>" }` with a
 suitable HTTP status (400/401/403/404/409/500).
@@ -60,9 +63,9 @@ suitable HTTP status (400/401/403/404/409/500).
 
 `{owner}/{repo}/issues` — GET (list, `?state=open|closed|all`), POST
 (`{title, body}`), GET `/{number}`, PATCH `/{number}` (`{title?, body?, state?}`),
-POST `/{number}/comments` (`{body}`), GET `/{number}/labels`,
-PUT `/{number}/labels` (`{labels: [names]}`). Labels are managed per repo:
-GET/POST `/repos/{owner}/{repo}/labels`.
+POST `/{number}/comments` (`{body}`), GET `/{number}/labels` (returns a
+JSON array of label names), PUT `/{number}/labels` (`{labels: [names]}`).
+Labels are managed per repo: GET/POST `/repos/{owner}/{repo}/labels`.
 
 ## Forks, stars, watches, activity
 
@@ -73,7 +76,7 @@ GET/POST `/repos/{owner}/{repo}/labels`.
 | GET | `/repos/{owner}/{repo}/star` | view | `{starred, count}` |
 | POST / DELETE | `/repos/{owner}/{repo}/star` | session + view | star / unstar |
 | GET | `/repos/{owner}/{repo}/watch` | view | `{watching}` |
-| POST / DELETE | `/repos/{owner}/{repo}/watch` | session | watch / unwatch |
+| POST / DELETE | `/repos/{owner}/{repo}/watch` | session + view | watch / unwatch |
 | GET | `/activity` | session | Recent events (push, issues, PRs, releases, forks) for repos the user can view |
 
 `RepoDto` now also carries `ownerOrgId`, `forkOfId`, `forkNetworkId`,
@@ -129,18 +132,28 @@ DELETE `/{id}`. Deliveries are recorded server-side.
 | Method | Path | Auth |
 |---|---|---|
 | GET | `/admin/server` | admin: status, ports, role, storage paths, version |
-| PATCH | `/admin/server` | admin: `{httpPort?, httpsEnabled?, sshPort?, syncIntervalMinutes?}` |
+| PATCH | `/admin/server` | admin: `{httpPort?, httpsEnabled?, sshPort?, syncIntervalMinutes?}`; ports 1-65535, interval 1-1440, HTTP/SSH ports must differ (invalid → 400) |
 | GET | `/admin/backup` | admin: role + peers |
 | POST | `/admin/backup/pairing` | admin: generate pairing token → `{url, token, expiresAt}` |
 | GET | `/admin/logs` | admin: recent log lines |
 
 ## Backup (replica sync, token auth)
 
-`Authorization: Bearer <pairing token>`, LAN/Tailscale only.
+Primary-side routes authenticate with `Authorization: Bearer <pairing token>`
+(LAN/Tailscale only; the token expires after 30 days). A replica's
+`/sync-request` route authenticates with the primary token the replica saved
+when paired. The pairing URL returned by `/admin/backup/pairing` uses
+`https://` when HTTPS is enabled and prefers a Wi-Fi/Ethernet address.
 
 | Method | Path | Notes |
 |---|---|---|
 | POST | `/backup/v1/sync-request` | primary → replica: pull now |
-| GET | `/backup/v1/snapshot` | DB snapshot JSON (primary wins on import) |
-| POST | `/backup/v1/demote` | old primary accepts promotion of a replica |
-| GET | `/backup/v1/status` | role + last sync info |
+| GET | `/backup/v1/snapshot` | DB snapshot JSON (primary wins on import); optional `X-PocketGit-Replica-Url` header |
+| GET | `/backup/v1/asset/{id}` | release asset bytes for a snapshot's asset id |
+| POST | `/backup/v1/demote` | old primary accepts promotion of a replica (becomes REPLICA) |
+| GET | `/backup/v1/status` | `{ "role": "PRIMARY" \| "REPLICA" }` |
+
+A replica sends its own base URL as `X-PocketGit-Replica-Url` on snapshot
+requests. The primary records it on the matching backup peer so that a push
+can POST `/backup/v1/sync-request` to that URL (this is what enables the
+auto-after-push sync).

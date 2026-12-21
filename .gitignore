@@ -32,3 +32,4 @@ web/.vite/
 .idea/
 *.swp
 *~
+__pycache__/

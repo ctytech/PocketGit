@@ -181,6 +181,14 @@ class GitServiceTest {
         assertTrue(diffs.isEmpty() || diffs.all { it.path == "feature.txt" })
     }
 
+    @Test fun `same-repo diffCrossRepo resolves a non-default feature branch`() {
+        initRepo()
+        pushCommit("alice", "demo", "feature", "feature.txt", "from feature", "feature commit")
+        val diffs = git.diffCrossRepo("alice", "demo", "alice", "demo", "main", "feature")
+        assertEquals(listOf("feature.txt"), diffs.map { it.path })
+        assertTrue(diffs.single().patch.contains("+from feature"))
+    }
+
     @Test fun `commit archive rejects zip-slip entries`() {
         val (owner, repo) = initRepo()
         val zipBytes = java.io.ByteArrayOutputStream().use { out ->

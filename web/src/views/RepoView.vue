@@ -24,6 +24,7 @@
       <router-link :to="{ name: 'repo', params, query: { tab: 'pulls' } }">Pull requests</router-link>
       <router-link :to="{ name: 'repo', params, query: { tab: 'releases' } }">Releases</router-link>
     </nav>
+    <div v-if="tabError" class="error">{{ tabError }}</div>
 
     <div v-if="tab === 'files'">
       <div class="row">
@@ -49,7 +50,8 @@
           </tr>
         </tbody>
       </table>
-      <p v-else class="muted">Empty directory.</p>
+      <p v-else-if="!filesError" class="muted">Empty directory.</p>
+      <p v-if="filesError" class="muted">{{ filesError }}</p>
       <div v-if="selectedBlob">
         <h3>{{ selectedBlob.path }}</h3>
         <pre>{{ selectedBlob.text }}</pre>
@@ -184,6 +186,8 @@ const releases = ref<Release[]>([])
 const selectedBlob = ref<{ path: string; text: string } | null>(null)
 const readmeHtml = ref('')
 const error = ref('')
+const tabError = ref('')
+const filesError = ref('')
 const serverStatus = ref<{ sshPort: number }>({ sshPort: 2222 })
 const newTag = ref('')
 const newIssue = ref({ title: '', body: '' })
@@ -199,7 +203,16 @@ const actionMessage = ref('')
 async function loadFiles() {
   selectedBlob.value = null
   readmeHtml.value = ''
-  entries.value = await api.tree(params.owner, params.repo, refName.value, path.value)
+  filesError.value = ''
+  try {
+    entries.value = await api.tree(params.owner, params.repo, refName.value, path.value)
+  } catch {
+    // Empty repositories have no commits/refs yet: keep the repo page
+    // usable instead of replacing it with a 404 error page.
+    entries.value = []
+    filesError.value = 'This repository has no commits yet. Push a branch or upload an archive to get started.'
+    return
+  }
   for (const candidate of ['README.md', 'README', 'readme.md']) {
     try {
       const blob = await api.blob(params.owner, params.repo, refName.value, candidate)
@@ -223,13 +236,14 @@ function goUp() {
 
 async function loadTab() {
   try {
+    tabError.value = ''
     if (tab.value === 'commits') commits.value = await api.commits(params.owner, params.repo, refName.value)
     if (tab.value === 'issues') issues.value = await api.listIssues(params.owner, params.repo)
     if (tab.value === 'pulls') pulls.value = await api.listPulls(params.owner, params.repo)
     if (tab.value === 'releases') releases.value = await api.listReleases(params.owner, params.repo)
     if (tab.value === 'branches') tags.value = await api.tags(params.owner, params.repo)
   } catch (e) {
-    error.value = e instanceof Error ? e.message : 'Failed to load'
+    tabError.value = e instanceof Error ? e.message : 'Failed to load'
   }
 }
 

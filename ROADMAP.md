@@ -14,7 +14,7 @@
 - [x] REST API + webhooks (HMAC-signed deliveries)
 - [x] Primary + replica backup: QR/token pairing, auto-after-push + 5-min sync, repos + DB, manual promotion, primary wins — verified two-device (second emulator synced repo + DB via raw-socket upload-pack fetch; JGit's HTTP transport stalls on Android, see ARCHITECTURE.md)
 - [x] Vue 3 SPA: visitor, user, and admin views
-- [x] Unit tests (24) + emulator/HTTP/git/UI-dump verification
+- [x] Unit tests (33 passing, 1 env-gated skipped) + emulator/HTTP/git/UI-dump verification
 
 ## v1.1 — forks, stars/watch/activity, organizations/teams
 
@@ -24,9 +24,22 @@
 - [x] QR pairing scan crash fix: async camera-provider binding, main-thread scan callback, front-camera fallback, proper executor cleanup
 - [x] SPA deep links fixed (Vite absolute base — relative base served index.html for asset requests on `/owner/repo` routes)
 
+## v1.1 verification and hardening round — done
+
+- [x] QR pairing sync with a second phone: the pairing token is now accepted as a read-only git HTTP credential, so replicas can fetch private repos (and org-owned repos resolve through the org namespace) instead of failing the whole sync with 401/404
+- [x] Empty (no-commit) repositories sync without failing on "No refs advertised"
+- [x] Pairing URL uses https when HTTPS is enabled; the sync client trusts the primary's self-signed certificate; HTTPS replica sync verified
+- [x] Replica sends its URL on sync requests; the primary records it on the backup peer and `POST /backup/v1/sync-request` after every push now actually reaches the replica
+- [x] Scanner improvements: unrelated QR codes no longer permanently stop scanning, padded camera Y-planes are unpacked correctly, and the QR quiet zone is 4 modules
+- [x] Missing `GET .../issues/{number}/labels` route restored
+- [x] Same-repo PR diff works for non-default branches after the cross-repo PR change
+- [x] Release asset filename path traversal fixed; asset download and webhook deletion are scoped to the repository from the URL
+- [x] Snapshot import clears device-local sessions; server port/interval changes validated (API and phone GUI)
+- [x] Web: empty repositories render instead of a 404 error page, route param changes reload the repo page, admin server settings form added
+- [x] New regression unit tests (QR payload round-trip, same-repo PR diff) and a comprehensive `scripts/e2e_api.py` API/git suite (82 checks)
+
 ## Deferred (confirmed not in v1)
 
-- Email notifications / invite emails
 - Email notifications / invite emails
 - Git LFS
 - Automatic failover / split-brain handling

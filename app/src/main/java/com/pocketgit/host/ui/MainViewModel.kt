@@ -205,7 +205,7 @@ class MainViewModel(private val context: Context) : ViewModel() {
             container.db.settings().put(SettingEntity(SettingsKeys.BACKUP_PAIRING_EXPIRES_AT, expiresAt.toString()))
             container.db.backupPeers().insert(BackupPeerEntity(label = "Replica", url = "", tokenHash = Security.hashSecret(token)))
             _pairing.value = PairingUiState(
-                url = "http://${com.pocketgit.host.server.localIpAddress()}:${container.db.settings().httpPort()}",
+                url = "${if (container.db.settings().httpsEnabled()) "https" else "http"}://${com.pocketgit.host.server.localIpAddress()}:${container.db.settings().httpPort()}",
                 token = token,
                 expiresAt = expiresAt,
             )
@@ -216,7 +216,13 @@ class MainViewModel(private val context: Context) : ViewModel() {
 
     fun pairAsReplica(url: String, token: String) {
         viewModelScope.launch {
-            container.db.settings().put(SettingEntity(SettingsKeys.BACKUP_PRIMARY_URL, url.trimEnd('/')))
+            val cleanedUrl = url.trim().trimEnd('/')
+            val parsed = runCatching { java.net.URI(cleanedUrl) }.getOrNull()
+            if (parsed == null || parsed.scheme !in listOf("http", "https") || parsed.host.isNullOrBlank() || token.isBlank()) {
+                showMessage("Invalid pairing details. Expected http(s)://host:port plus a token.")
+                return@launch
+            }
+            container.db.settings().put(SettingEntity(SettingsKeys.BACKUP_PRIMARY_URL, cleanedUrl))
             container.db.settings().put(SettingEntity(SettingsKeys.BACKUP_PRIMARY_TOKEN, token.trim()))
             container.db.settings().put(SettingEntity(SettingsKeys.SERVER_ROLE, ServerRole.REPLICA.name))
             _pairing.value = null
@@ -240,11 +246,17 @@ class MainViewModel(private val context: Context) : ViewModel() {
                 android.util.Log.e("PocketGit", "Replica sync failed", result.exceptionOrNull())
             }
             val ok = result.isSuccess
+            if (ok) {
+                container.logBuffer.log("INFO", "Replica sync succeeded (${result.getOrNull() ?: 0} repos)")
+            } else {
+                val error = result.exceptionOrNull()
+                container.logBuffer.log("ERROR", "Replica sync failed: ${error?.message ?: error?.javaClass?.simpleName ?: "unknown error"}")
+            }
             container.db.settings().put(SettingEntity(SettingsKeys.BACKUP_LAST_SYNC_AT, System.currentTimeMillis().toString()))
             container.db.settings().put(SettingEntity(SettingsKeys.BACKUP_LAST_SYNC_OK, ok.toString()))
             refreshServerState()
             refreshLists()
-            showMessage(if (ok) "Sync succeeded" else "Sync failed — see Logs")
+            showMessage(if (ok) "Sync succeeded" else "Sync failed: ${result.exceptionOrNull()?.message ?: "see Logs"}")
         }
     }
 
@@ -265,6 +277,28 @@ class MainViewModel(private val context: Context) : ViewModel() {
 
     fun updateSetting(key: String, value: String) {
         viewModelScope.launch {
+            when (key) {
+                SettingsKeys.HTTP_PORT, SettingsKeys.SSH_PORT -> {
+                    val port = value.toIntOrNull()
+                    if (port == null || port !in 1..65535) {
+                        showMessage("Port must be a number between 1 and 65535")
+                        return@launch
+                    }
+                    val other = if (key == SettingsKeys.HTTP_PORT)
+                        container.db.settings().sshPort() else container.db.settings().httpPort()
+                    if (port == other) {
+                        showMessage("HTTP and SSH ports must differ")
+                        return@launch
+                    }
+                }
+                SettingsKeys.SYNC_INTERVAL_MINUTES -> {
+                    val minutes = value.toIntOrNull()
+                    if (minutes == null || minutes !in 1..1440) {
+                        showMessage("Sync interval must be 1-1440 minutes")
+                        return@launch
+                    }
+                }
+            }
             container.db.settings().put(SettingEntity(key, value))
             refreshServerState()
         }

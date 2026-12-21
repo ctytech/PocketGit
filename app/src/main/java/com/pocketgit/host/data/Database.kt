@@ -320,6 +320,7 @@ interface ActivityDao {
 /** Read-all / delete-all accessors used only by backup snapshot export/import. */
 @Dao
 interface SnapshotDao {
+    @androidx.room.Query("DELETE FROM sessions") suspend fun sessionsDeleteAll()
     @androidx.room.Query("SELECT * FROM users ORDER BY id") suspend fun usersAll(): List<UserEntity>
     @androidx.room.Query("DELETE FROM users") suspend fun usersDeleteAll()
     @androidx.room.Query("SELECT * FROM invites ORDER BY id") suspend fun invitesAll(): List<InviteEntity>
