@@ -106,7 +106,9 @@ dependencies {
     implementation("io.ktor:ktor-server-call-logging-jvm:3.0.3")
 
     // Git engine + SSH server + archive upload + self-signed certs
-    implementation("org.eclipse.jgit:org.eclipse.jgit:6.10.1.202505221210-r")
+    // JGit 6.x is built for Java 11 and calls API 33-only InputStream methods
+    // (readNBytes/readAllBytes) on Android 10-12. 5.13.x is the Java 8 line.
+    implementation("org.eclipse.jgit:org.eclipse.jgit:5.13.5.202508271544-r")
     implementation("org.apache.sshd:sshd-core:2.12.1")
     // Optional sshd dependency providing Ed25519 key decoding/signatures.
     implementation("net.i2p.crypto:eddsa:0.3.0")

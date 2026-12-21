@@ -166,6 +166,10 @@ Never keep two phones in PRIMARY role for the same data.
 - **Last sync failed:** open **Logs** for the message; confirm the token is
   still in the primary's device list (not revoked), the primary is running and
   HTTPS certificate mode hasn't changed.
+- **Android 10–12 says `Snapshot request failed` after QR pairing:** fixed in
+  current builds (API 33-only `java.io` calls and JGit 6); update and scan
+  again. The primary showing the replica IP only proves the snapshot request
+  reached it.
 - **New phone shows old sessions missing:** expected; snapshot import clears
   sessions.
 - **Storage differs:** check the replica for a failed last sync and local

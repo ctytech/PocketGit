@@ -50,6 +50,11 @@ the guides identify the feature set.
   phone repository management was removed.
 - LFS media-type handling: 401 bodies use `application/vnd.git-lfs+json` rather
   than turning into 406; oversized/mismatched uploads are rejected safely.
+- **Android 10–12 replica sync:** sync and JGit 6 used API 33-only `java.io`
+  methods (`readAllBytes`/`readNBytes`), so QR pairing recorded the replica's
+  IP on the primary and then reported `Replica sync failed: Snapshot request
+  failed`. Replaced those calls, switched to Java 8-compatible JGit 5.13, and
+  made the API 33 Ed25519 fingerprint path reflective.
 
 ### Removed (owner-approved)
 
@@ -62,6 +67,8 @@ the guides identify the feature set.
 
 - 39 JVM unit tests: 38 pass, 1 env-gated skip.
 - 105 checks in `scripts/e2e_api.py`.
+- Android lint (minSdk 29): 0 errors; API 29 emulator: QR pairing → HTTPS
+  sync mirrored repos, issues, organizations and LFS successfully.
 - Chrome 1440/390 screenshots, uiautomator phone checks, real git-lfs 3.8.1
   upload/clone/smudge, and reboot auto-start.
 

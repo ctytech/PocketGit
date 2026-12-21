@@ -14,6 +14,7 @@ import org.eclipse.jgit.treewalk.filter.TreeFilter
 import org.eclipse.jgit.treewalk.TreeWalk
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.OutputStream
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.util.Date
@@ -39,6 +40,13 @@ data class BranchInfo(val name: String, val sha: String)
 data class TagInfo(val name: String, val sha: String)
 
 class GitException(message: String, cause: Throwable? = null) : Exception(message, cause)
+
+/** Discards diff output. `OutputStream.nullOutputStream()` only exists from API 33. */
+private val discardOutputStream: OutputStream = object : OutputStream() {
+    override fun write(b: Int) = Unit
+    override fun write(b: ByteArray) = Unit
+    override fun write(b: ByteArray, off: Int, len: Int) = Unit
+}
 
 /**
  * Bare-repository operations backed by JGit. Pure JVM (java.io.File only),
@@ -216,7 +224,7 @@ class GitService(private val root: File) {
                     repoObj.resolve("refs/remotes/fork/$headBranch^{commit}")
                 } ?: throw GitException("Head branch '$headBranch' not found")
                 RevWalk(repoObj).use { walk ->
-                    val entries = DiffFormatter(java.io.OutputStream.nullOutputStream()).apply { setRepository(repoObj) }
+                    val entries = DiffFormatter(discardOutputStream).apply { setRepository(repoObj) }
                         .scan(walk.parseCommit(from).tree, walk.parseCommit(to).tree)
                     return entries.map { entry ->
                         val out = ByteArrayOutputStream()
@@ -345,7 +353,7 @@ class GitService(private val root: File) {
     private fun commitTouchesPath(repoObj: Repository, commit: RevCommit, path: String): Boolean {
         if (commit.parentCount == 0) return true
         val parent = commit.getParent(0)
-        val fmt = DiffFormatter(java.io.OutputStream.nullOutputStream())
+        val fmt = DiffFormatter(discardOutputStream)
         fmt.setRepository(repoObj)
         return fmt.scan(parent.tree, commit.tree).any {
             it.oldPath?.startsWith(path) == true || it.newPath?.startsWith(path) == true
@@ -368,7 +376,7 @@ class GitService(private val root: File) {
         val to = resolveCommit(owner, repo, toRef) ?: throw GitException("Ref '$toRef' not found")
         open(owner, repo).use { repoObj ->
             RevWalk(repoObj).use { walk ->
-                val entries = DiffFormatter(java.io.OutputStream.nullOutputStream()).apply { setRepository(repoObj) }
+                val entries = DiffFormatter(discardOutputStream).apply { setRepository(repoObj) }
                     .scan(walk.parseCommit(from).tree, walk.parseCommit(to).tree)
                 return entries.map { entry ->
                     val out = ByteArrayOutputStream()

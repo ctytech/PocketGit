@@ -6,7 +6,6 @@ import java.security.MessageDigest
 import java.security.spec.ECPoint
 import java.security.PublicKey
 import java.security.interfaces.ECPublicKey
-import java.security.interfaces.EdECPublicKey
 import java.security.interfaces.RSAPublicKey
 import java.util.Base64
 
@@ -20,6 +19,17 @@ import java.util.Base64
  * the SSH wire blob (RSA / EC / Ed25519) and fingerprinted identically.
  */
 object SshFingerprints {
+
+    // EdECPublicKey / EdECPoint are API 33 classes. sshd on Android 10-12
+    // normally hands us its i2p EdDSA key instead, but keep the JDK/API 33
+    // Ed25519 branch available through reflection so loading this class does
+    // not require the newer interfaces on older Android releases.
+    private val edEcPublicKeyClass: Class<*>? by lazy {
+        runCatching { Class.forName("java.security.interfaces.EdECPublicKey") }.getOrNull()
+    }
+    private val edEcPointClass: Class<*>? by lazy {
+        runCatching { Class.forName("java.security.spec.EdECPoint") }.getOrNull()
+    }
 
     fun fromOpenSshKey(publicKey: String): String {
         val parts = publicKey.trim().split(Regex("\\s+"))
@@ -62,14 +72,15 @@ object SshFingerprints {
                     else -> 66
                 }))
             }
-            is EdECPublicKey -> {
-                writeString(out, "ssh-ed25519")
-                writeString(out, encodeEdPoint(key.point))
-            }
             else -> {
-                // sshd decodes ssh-ed25519 keys into i2p's EdDSAPublicKey.
-                // Its X.509 encoding ends with 0x00 || 32 raw key bytes.
-                if (key.javaClass.name == "net.i2p.crypto.eddsa.EdDSAPublicKey") {
+                if (edEcPublicKeyClass?.isInstance(key) == true) {
+                    val point = edEcPublicKeyClass!!.getMethod("getPoint").invoke(key)
+                        ?: throw IllegalArgumentException("Ed25519 key has no point")
+                    writeString(out, "ssh-ed25519")
+                    writeString(out, encodeEdPoint(point))
+                } else if (key.javaClass.name == "net.i2p.crypto.eddsa.EdDSAPublicKey") {
+                    // sshd decodes ssh-ed25519 keys into i2p's EdDSAPublicKey.
+                    // Its X.509 encoding ends with 0x00 || 32 raw key bytes.
                     writeString(out, "ssh-ed25519")
                     val encoded = key.encoded
                     writeString(out, encoded.copyOfRange(encoded.size - 32, encoded.size))
@@ -117,19 +128,23 @@ object SshFingerprints {
     }
 
     /** Compressed Edwards point: little-endian Y with the top bit encoding X oddness. */
-    private fun encodeEdPoint(point: java.security.spec.EdECPoint): ByteArray {
-        val fieldSize = when (point.getY().bitLength()) {
+    private fun encodeEdPoint(point: Any): ByteArray {
+        val pointClass = edEcPointClass
+            ?: throw IllegalArgumentException("Unsupported Ed25519 point")
+        val yValue = pointClass.getMethod("getY").invoke(point) as BigInteger
+        val xOdd = pointClass.getMethod("isXOdd").invoke(point) as Boolean
+        val fieldSize = when (yValue.bitLength()) {
             in 0..256 -> 32
             in 257..384 -> 48
             else -> 66
         }
         val bytes = ByteArray(fieldSize)
-        var y = point.getY()
+        var y = yValue
         for (i in 0 until fieldSize) {
             bytes[i] = (y.and(BigInteger.valueOf(0xff))).toByte()
             y = y.shiftRight(8)
         }
-        if (point.isXOdd()) bytes[fieldSize - 1] = (bytes[fieldSize - 1].toInt() or 0x80).toByte()
+        if (xOdd) bytes[fieldSize - 1] = (bytes[fieldSize - 1].toInt() or 0x80).toByte()
         return bytes
     }
 

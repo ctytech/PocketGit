@@ -21,8 +21,9 @@ recorded in [Decisions](decisions.md).
 - Documentation restructured around tasks and a reference layer.
 
 The v1.2 verification baseline is 39 JVM tests (38 pass, 1 env-gated skip),
-105 E2E checks, Chrome desktop/mobile checks, uiautomator phone checks, a real
-git-lfs 3.8.1 round trip and a reboot auto-start check. See [Testing](testing.md).
+105 E2E checks, clean Android lint for minSdk 29, an API 29 QR-pairing HTTPS
+sync, Chrome desktop/mobile checks, uiautomator phone checks, a real git-lfs
+3.8.1 round trip and a reboot auto-start check. See [Testing](testing.md).
 
 ## Earlier milestones
 

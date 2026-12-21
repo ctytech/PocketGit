@@ -378,7 +378,7 @@ class SyncEngine(
             out.write(head.toByteArray(Charsets.US_ASCII))
             out.write(request)
             out.flush()
-            val raw = s.getInputStream().readAllBytes()
+            val raw = s.getInputStream().readBytes()
                 val headerEnd = indexOfCRLFCRLF(raw)
             require(headerEnd >= 0) { "Malformed upload-pack response" }
             val headers = String(raw.copyOfRange(0, headerEnd), Charsets.US_ASCII)
@@ -437,7 +437,7 @@ class SyncEngine(
         }
     }
 
-    private fun httpGet(url: String, token: String, replicaUrl: String? = null): String? = runCatching {
+    private fun httpGet(url: String, token: String, replicaUrl: String? = null): String? = try {
         val conn = openConnection(url)
         conn.requestMethod = "GET"
         conn.connectTimeout = 10000
@@ -445,9 +445,16 @@ class SyncEngine(
         conn.setRequestProperty("Authorization", "Bearer $token")
         conn.setRequestProperty(REPLICA_NAME_HEADER, deviceName)
         if (replicaUrl != null) conn.setRequestProperty(REPLICA_URL_HEADER, replicaUrl)
-        if (conn.responseCode !in 200..299) return@runCatching null
-        conn.inputStream.readAllBytes().toString(Charsets.UTF_8)
-    }.getOrNull()
+        if (conn.responseCode !in 200..299) {
+            android.util.Log.w("PocketGit", "Replica sync HTTP ${conn.responseCode} for $url")
+            null
+        } else {
+            conn.inputStream.readBytes().toString(Charsets.UTF_8)
+        }
+    } catch (t: Throwable) {
+        android.util.Log.e("PocketGit", "Replica sync request failed: $url", t)
+        throw IllegalStateException("${t.javaClass.simpleName}: ${t.message ?: "HTTP request failed"}", t)
+    }
 
     private fun httpGetBytes(url: String, token: String, replicaUrl: String? = null): ByteArray? = runCatching {
         val conn = openConnection(url)
@@ -458,8 +465,8 @@ class SyncEngine(
         conn.setRequestProperty(REPLICA_NAME_HEADER, deviceName)
         if (replicaUrl != null) conn.setRequestProperty(REPLICA_URL_HEADER, replicaUrl)
         if (conn.responseCode !in 200..299) return@runCatching null
-        conn.inputStream.readAllBytes()
-    }.getOrNull()
+        conn.inputStream.readBytes()
+    }.onFailure { android.util.Log.e("PocketGit", "Replica asset request failed: $url", it) }.getOrNull()
 
     /** Stream a backup blob to disk so large LFS objects never sit in RAM. */
     private fun httpDownloadToFile(url: String, token: String, replicaUrl: String?, dest: File): Boolean = runCatching {
@@ -483,5 +490,5 @@ class SyncEngine(
         } finally {
             if (tmp.exists()) tmp.delete()
         }
-    }.getOrDefault(false)
+    }.onFailure { android.util.Log.e("PocketGit", "Replica blob request failed: $url", it) }.getOrDefault(false)
 }

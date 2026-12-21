@@ -53,6 +53,7 @@ adb logcat -s PocketGit AndroidRuntime
 | Pair says invalid pairing details | URL must be http(s)://host[:port], token non-blank | Copy the URL and token exactly; trim spaces |
 | Pairing fails but URL opens | Host not reachable from replica; wrong IP | Put both phones on same Wi-Fi/VPN; test the URL in the replica browser |
 | Last sync fails / snapshot 401 | Device was revoked, or the primary re-paired another device | Check Authorized backup devices; generate a new code and re-pair |
+| Android 10–12: primary shows the replica IP, but sync says `Snapshot request failed` | Old build used API 33-only `java.io` methods and JGit 6 (Java 11 APIs) | Update to the current build; `./gradlew :app:lintDebug` checks the minSdk 29 API surface |
 | Replica remains empty/waiting | First sync still running, or wrong primary URL | Wait; check Logs; `Sync now`; compare Storage numbers |
 | Revoking one phone broke another? | It should not; tokens are per-device | Check you revoked the right label; re-pair the affected phone if needed |
 | Push doesn't notify replica | Replica never sent its URL because its snapshot request failed, or URL changed | Confirm a snapshot fetch happened; check Backup last URL; press Sync now; see Architecture |

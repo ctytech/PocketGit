@@ -11,6 +11,8 @@ command.
 | Layer | Command / method | Latest result |
 |---|---|---|
 | JVM unit tests | `./gradlew :app:testDebugUnitTest` | **39 tests: 38 pass, 1 skipped** (env-gated) |
+| Android lint (minSdk 29) | `./gradlew :app:lintDebug` | **0 errors, 29 warnings** |
+| Android 10 sync | API 29 emulator, QR pairing → HTTPS replica sync | **success** |
 | Web type-check + build | `cd web && npm run build` | **pass**; initial JS ~134 kB raw / 51 kB gzip |
 | API/git E2E | `POCKETGIT_BASE=http://127.0.0.1:28081 python3 scripts/e2e_api.py` | **105 / 105 passed** |
 | Browser | Chrome via temporary Playwright-core; 1440×1000 and 390×844 | layouts, tabs, admin, drawer; no overflow |
@@ -21,6 +23,14 @@ command.
 There is no hosted CI configuration in this repository yet; these are local
 commands and suitable as a CI job matrix. Screenshots from the baseline live
 in [`screenshots/`](screenshots/).
+
+Run `./gradlew :app:lintDebug` after touching sync, JGit, crypto or any other
+Java API call. It catches calls above minSdk 29 (for example
+`InputStream.readAllBytes()`, which only exists from API 33). Android 10-12
+devices do not have those methods even though API 35 emulator tests pass.
+The API 29 sync check used QR pairing from the imagefile camera backend, with
+the emulator's colliding 10.0.2.16 address DNATed to the primary's forwarded
+port (see two-emulator networking below).
 
 ## 1. Unit tests (JVM, no emulator)
 

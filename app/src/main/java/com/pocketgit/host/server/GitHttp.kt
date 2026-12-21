@@ -140,11 +140,11 @@ fun Route.gitHttpRoutes(
             // JGit clients (observed "Invalid packet line header").
             // JGit clients gzip POST bodies (Content-Encoding: gzip); Ktor
             // does not decompress request bodies, so undo it here.
-                val raw = call.receiveStream().readAllBytes()
+            val raw = call.receiveStream().readBytes()
             val bodyBytes = if (
                 call.request.headers[HttpHeaders.ContentEncoding]?.lowercase() == "gzip"
             ) {
-                java.util.zip.GZIPInputStream(ByteArrayInputStream(raw)).readAllBytes()
+                java.util.zip.GZIPInputStream(ByteArrayInputStream(raw)).readBytes()
             } else {
                 raw
             }

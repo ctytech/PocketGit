@@ -71,6 +71,21 @@ cd web && npm install && npm run build && cd ..
 - The Gradle Android modules and the unit tests run on the JVM. Only an
   emulator/device is needed for the app and API E2E flow.
 
+## Android API compatibility
+
+`minSdk` is 29 (Android 10). Run `./gradlew :app:lintDebug` after touching
+sync, JGit, crypto or any other Java API surface; keep it at 0 errors.
+
+- Do not use `InputStream.readAllBytes()` / `readNBytes()` or
+  `OutputStream.nullOutputStream()` — those only exist from API 33. Use
+  Kotlin `readBytes()` and a small discarding `OutputStream`.
+- Keep JGit on the 5.13.x line. JGit 6 is built for Java 11 and calls
+  API-33-only `java.io` methods on Android 10-12.
+- `EdECPublicKey` / `EdECPoint` are API 33 classes. Keep `SshFingerprints`'
+  Ed25519 branch reflective so the class still loads on Android 10-12.
+- After touching this surface, verify on an API 29 emulator: API 35 emulator
+  tests will not catch a missing method.
+
 ## Change checklists
 
 ### New REST endpoint

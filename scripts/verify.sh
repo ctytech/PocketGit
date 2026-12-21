@@ -1,6 +1,6 @@
 #!/bin/sh
 # PocketGit verification (no multimodal / screenshot inspection):
-#   1. unit tests        ./gradlew :app:testDebugUnitTest
+#   1. unit tests+lint   ./gradlew :app:testDebugUnitTest :app:lintDebug
 #   2. web build         (cd web && npm ci && npm run build)
 #   3. APK build         ./gradlew :app:assembleDebug
 #   4. emulator install + setup wizard (admin + start server) via adb input
@@ -21,7 +21,7 @@ HOST_SSH="${HOST_SSH:-2223}"
 ADMIN_USER="${ADMIN_USER:-admin}"
 ADMIN_PASS="${ADMIN_PASS:-password123}"
 
-./gradlew :app:testDebugUnitTest :app:assembleDebug
+./gradlew :app:testDebugUnitTest :app:assembleDebug :app:lintDebug
 (cd web && npm ci && npm run build)
 
 adb install -r app/build/outputs/apk/debug/app-debug.apk
