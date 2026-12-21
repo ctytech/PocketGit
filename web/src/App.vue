@@ -4,6 +4,8 @@
     <nav>
       <router-link to="/">Explore</router-link>
       <router-link :to="{ name: 'search' }">Search</router-link>
+      <router-link v-if="user" :to="{ name: 'activity' }">Activity</router-link>
+      <router-link v-if="user" :to="{ name: 'orgs' }">Organizations</router-link>
       <router-link v-if="user" :to="{ name: 'create-repo' }">New repository</router-link>
       <router-link v-if="isAdmin()" :to="{ name: 'admin' }">Admin</router-link>
       <router-link v-if="user" :to="{ name: 'account' }">Account</router-link>

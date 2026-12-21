@@ -17,8 +17,59 @@ export interface Repo {
   description: string
   visibility: 'PUBLIC' | 'PRIVATE'
   defaultBranch: string
+  ownerOrgId?: number | null
+  forkOfId?: number | null
+  forkNetworkId?: number | null
+  forkParent?: string | null
+  starCount?: number
+  starred?: boolean
+  watching?: boolean
   createdAt: number
   updatedAt: number
+}
+
+export interface Org {
+  id: number
+  name: string
+  description: string
+  createdAt: number
+  role?: string | null
+}
+
+export interface OrgMember {
+  userId: number
+  username: string
+  role: string
+}
+
+export interface Team {
+  id: number
+  orgId: number
+  name: string
+  description: string
+  createdAt: number
+}
+
+export interface TeamMember {
+  userId: number
+  username: string
+}
+
+export interface TeamRepo {
+  repoId: number
+  owner: string
+  name: string
+  access: string
+}
+
+export interface Activity {
+  id: number
+  repoId: number
+  repo: string
+  actorUsername: string
+  kind: string
+  summary: string
+  createdAt: number
 }
 
 export interface FileEntry {
@@ -71,6 +122,9 @@ export interface PullRequest {
   body: string
   headBranch: string
   baseBranch: string
+  headRepoId?: number | null
+  headOwner?: string | null
+  headRepo?: string | null
   state: 'OPEN' | 'MERGED' | 'CLOSED'
   mergedSha: string | null
   createdAt: number
@@ -193,7 +247,7 @@ export const api = {
 
   listPulls: (owner: string, repo: string) => request<PullRequest[]>(`/repos/${owner}/${repo}/pulls`),
   getPull: (owner: string, repo: string, number: number) => request<PullRequest>(`/repos/${owner}/${repo}/pulls/${number}`),
-  createPull: (owner: string, repo: string, body: { title: string; body: string; headBranch: string; baseBranch: string }) =>
+  createPull: (owner: string, repo: string, body: { title: string; body: string; headBranch: string; baseBranch: string; headOwner?: string; headRepo?: string }) =>
     request<PullRequest>(`/repos/${owner}/${repo}/pulls`, { method: 'POST', body: JSON.stringify(body) }),
   pullComments: (owner: string, repo: string, number: number) =>
     request<Comment[]>(`/repos/${owner}/${repo}/pulls/${number}/comments`),
@@ -201,6 +255,49 @@ export const api = {
     request<Comment>(`/repos/${owner}/${repo}/pulls/${number}/comments`, { method: 'POST', body: JSON.stringify({ body }) }),
   mergePull: (owner: string, repo: string, number: number) =>
     request<{ merged: boolean; sha: string }>(`/repos/${owner}/${repo}/pulls/${number}/merge`, { method: 'POST', body: '{}' }),
+  pullDiff: (owner: string, repo: string, number: number) =>
+    request<Array<{ path: string; oldPath: string | null; newPath: string | null; changeType: string; patch: string }>>(
+      `/repos/${owner}/${repo}/pulls/${number}/diff`,
+    ),
+  forkRepo: (owner: string, repo: string) => request<{ fork: Repo }>(`/repos/${owner}/${repo}/fork`, { method: 'POST', body: '{}' }),
+  syncFork: (owner: string, repo: string) =>
+    request<{ syncedBranches: string[] }>(`/repos/${owner}/${repo}/sync`, { method: 'POST', body: '{}' }),
+  starStatus: (owner: string, repo: string) => request<{ starred: boolean; count: number }>(`/repos/${owner}/${repo}/star`),
+  star: (owner: string, repo: string) => request<{ starred: boolean; count: number }>(`/repos/${owner}/${repo}/star`, { method: 'POST', body: '{}' }),
+  unstar: (owner: string, repo: string) => request<{ starred: boolean; count: number }>(`/repos/${owner}/${repo}/star`, { method: 'DELETE' }),
+  watchStatus: (owner: string, repo: string) => request<{ watching: boolean }>(`/repos/${owner}/${repo}/watch`),
+  watch: (owner: string, repo: string) => request<{ watching: boolean }>(`/repos/${owner}/${repo}/watch`, { method: 'POST', body: '{}' }),
+  unwatch: (owner: string, repo: string) => request<{ watching: boolean }>(`/repos/${owner}/${repo}/watch`, { method: 'DELETE' }),
+
+  // Organizations & teams
+  listOrgs: () => request<Org[]>('/orgs'),
+  createOrg: (body: { name: string; description: string }) => request<Org>('/orgs', { method: 'POST', body: JSON.stringify(body) }),
+  getOrg: (name: string) => request<Org>(`/orgs/${encodeURIComponent(name)}`),
+  createOrgRepo: (org: string, body: { name: string; description: string; visibility: string; initializeReadme: boolean }) =>
+    request<Repo>(`/orgs/${encodeURIComponent(org)}/repos`, { method: 'POST', body: JSON.stringify(body) }),
+  listOrgMembers: (org: string) => request<OrgMember[]>(`/orgs/${encodeURIComponent(org)}/members`),
+  addOrgMember: (org: string, username: string, role = 'MEMBER') =>
+    request<OrgMember>(`/orgs/${encodeURIComponent(org)}/members/${encodeURIComponent(username)}`, { method: 'POST', body: JSON.stringify({ role }) }),
+  removeOrgMember: (org: string, username: string) =>
+    request<void>(`/orgs/${encodeURIComponent(org)}/members/${encodeURIComponent(username)}`, { method: 'DELETE' }),
+  listTeams: (org: string) => request<Team[]>(`/orgs/${encodeURIComponent(org)}/teams`),
+  createTeam: (org: string, body: { name: string; description: string }) =>
+    request<Team>(`/orgs/${encodeURIComponent(org)}/teams`, { method: 'POST', body: JSON.stringify(body) }),
+  getTeam: (org: string, teamId: number) => request<Team>(`/orgs/${encodeURIComponent(org)}/teams/${teamId}`),
+  deleteTeam: (org: string, teamId: number) =>
+    request<void>(`/orgs/${encodeURIComponent(org)}/teams/${teamId}`, { method: 'DELETE' }),
+  listTeamMembers: (org: string, teamId: number) => request<TeamMember[]>(`/orgs/${encodeURIComponent(org)}/teams/${teamId}/members`),
+  addTeamMember: (org: string, teamId: number, username: string) =>
+    request<TeamMember>(`/orgs/${encodeURIComponent(org)}/teams/${teamId}/members/${encodeURIComponent(username)}`, { method: 'POST', body: '{}' }),
+  removeTeamMember: (org: string, teamId: number, username: string) =>
+    request<void>(`/orgs/${encodeURIComponent(org)}/teams/${teamId}/members/${encodeURIComponent(username)}`, { method: 'DELETE' }),
+  listTeamRepos: (org: string, teamId: number) => request<TeamRepo[]>(`/orgs/${encodeURIComponent(org)}/teams/${teamId}/repos`),
+  setTeamRepo: (org: string, teamId: number, owner: string, repo: string, access: string) =>
+    request<TeamRepo>(`/orgs/${encodeURIComponent(org)}/teams/${teamId}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`, { method: 'PUT', body: JSON.stringify({ access }) }),
+  removeTeamRepo: (org: string, teamId: number, owner: string, repo: string) =>
+    request<void>(`/orgs/${encodeURIComponent(org)}/teams/${teamId}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`, { method: 'DELETE' }),
+
+  activity: () => request<Activity[]>('/activity'),
 
   listReleases: (owner: string, repo: string) => request<Release[]>(`/repos/${owner}/${repo}/releases`),
   createRelease: (owner: string, repo: string, body: { tag: string; name: string; body: string }) =>

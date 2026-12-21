@@ -8,6 +8,13 @@
     </p>
     <p class="muted">Clone: <code>http://&lt;server&gt;/{{ repo.ownerUsername }}/{{ repo.name }}.git</code></p>
     <p class="muted">Default branch: {{ repo.defaultBranch }}</p>
+    <p v-if="repo.forkParent" class="muted">Fork of <router-link :to="`/${repo.forkParent}`">{{ repo.forkParent }}</router-link></p>
+    <div class="row">
+      <button class="secondary" @click="toggleStar">{{ repo.starred ? '★ Starred' : '☆ Star' }} ({{ repo.starCount || 0 }})</button>
+      <button class="secondary" @click="toggleWatch">{{ repo.watching ? 'Watching' : 'Watch' }}</button>
+      <button class="secondary" @click="doFork">Fork</button>
+      <button v-if="repo.forkOfId" class="secondary" @click="doSyncFork">Sync upstream</button>
+    </div>
 
     <nav class="tabs">
       <router-link :to="{ name: 'repo', params, query: { tab: 'files' } }">Files</router-link>
@@ -100,19 +107,38 @@
         <label>Body</label>
         <textarea v-model="newPull.body" rows="3"></textarea>
         <div class="row">
-          <label>From (head)</label>
-          <select v-model="newPull.headBranch"><option v-for="b in branches" :key="b.name" :value="b.name">{{ b.name }}</option></select>
+          <label>From (head repository)</label>
+          <select v-model="headSource" @change="onHeadSourceChange">
+            <option value="self">This repository</option>
+            <option v-for="fork in forks" :key="fork.id" :value="String(fork.id)">{{ fork.ownerUsername }}/{{ fork.name }} (fork)</option>
+          </select>
+          <label>Branch</label>
+          <select v-model="newPull.headBranch"><option v-for="b in headBranches" :key="b.name" :value="b.name">{{ b.name }}</option></select>
           <label>Into (base)</label>
           <select v-model="newPull.baseBranch"><option v-for="b in branches" :key="b.name" :value="b.name">{{ b.name }}</option></select>
         </div>
         <button type="submit" style="margin-top: 0.5rem">Create pull request</button>
+      </form>
+      <form v-if="repo.forkParent" @submit.prevent="createUpstreamPull" class="card">
+        <h3>Open a pull request to upstream ({{ repo.forkParent }})</h3>
+        <label>Title</label>
+        <input v-model="upstreamPull.title" />
+        <label>Body</label>
+        <textarea v-model="upstreamPull.body" rows="3"></textarea>
+        <div class="row">
+          <label>From (this fork)</label>
+          <select v-model="upstreamPull.headBranch"><option v-for="b in branches" :key="b.name" :value="b.name">{{ b.name }}</option></select>
+          <label>Into (upstream)</label>
+          <select v-model="upstreamPull.baseBranch"><option v-for="b in upstreamBranches" :key="b.name" :value="b.name">{{ b.name }}</option></select>
+        </div>
+        <button type="submit" style="margin-top: 0.5rem">Create pull request to upstream</button>
       </form>
       <div v-for="pr in pulls" :key="pr.id" class="card">
         <router-link :to="{ name: 'pull', params: { ...params, number: String(pr.number) } }">
           #{{ pr.number }} {{ pr.title }}
         </router-link>
         <span class="badge">{{ pr.state.toLowerCase() }}</span>
-        <p class="muted">{{ pr.headBranch }} → {{ pr.baseBranch }} · by {{ pr.authorUsername }}</p>
+        <p class="muted">{{ pr.headOwner && pr.headRepo ? `${pr.headOwner}/${pr.headRepo}:` : '' }}{{ pr.headBranch }} → {{ pr.baseBranch }} · by {{ pr.authorUsername }}</p>
       </div>
     </div>
 
@@ -163,6 +189,12 @@ const newTag = ref('')
 const newIssue = ref({ title: '', body: '' })
 const newPull = ref({ title: '', body: '', headBranch: '', baseBranch: '' })
 const newRelease = ref({ tag: '', name: '', body: '' })
+const forks = ref<Repo[]>([])
+const headSource = ref<string>('self')
+const headBranches = ref<Array<{ name: string; sha: string }>>([])
+const upstreamBranches = ref<Array<{ name: string; sha: string }>>([])
+const upstreamPull = ref({ title: '', body: '', headBranch: '', baseBranch: '' })
+const actionMessage = ref('')
 
 async function loadFiles() {
   selectedBlob.value = null
@@ -224,10 +256,77 @@ async function createIssue() {
   issues.value = await api.listIssues(params.owner, params.repo)
 }
 
+async function toggleStar() {
+  if (!repo.value) return
+  try {
+    const status = repo.value.starred ? await api.unstar(params.owner, params.repo) : await api.star(params.owner, params.repo)
+    repo.value = { ...repo.value, starred: status.starred, starCount: status.count }
+  } catch (e) { actionMessage.value = e instanceof Error ? e.message : 'Star failed'; error.value = actionMessage.value }
+}
+
+async function toggleWatch() {
+  if (!repo.value) return
+  try {
+    const status = repo.value.watching ? await api.unwatch(params.owner, params.repo) : await api.watch(params.owner, params.repo)
+    repo.value = { ...repo.value, watching: status.watching }
+  } catch (e) { error.value = e instanceof Error ? e.message : 'Watch failed' }
+}
+
+async function doFork() {
+  try {
+    const { fork } = await api.forkRepo(params.owner, params.repo)
+    window.location.href = `/${fork.ownerUsername}/${fork.name}`
+  } catch (e) { error.value = e instanceof Error ? e.message : 'Fork failed' }
+}
+
+async function doSyncFork() {
+  try {
+    const result = await api.syncFork(params.owner, params.repo)
+    actionMessage.value = `Synced upstream branches: ${result.syncedBranches.join(', ') || 'none'}`
+    error.value = ''
+    if (tab.value === 'files') await loadFiles()
+    branches.value = await api.branches(params.owner, params.repo)
+  } catch (e) { error.value = e instanceof Error ? e.message : 'Sync failed' }
+}
+
+async function onHeadSourceChange() {
+  if (headSource.value === 'self') {
+    headBranches.value = branches.value
+    newPull.value.headBranch = branches.value[0]?.name ?? ''
+    return
+  }
+  const fork = forks.value.find((f) => String(f.id) === headSource.value)
+  if (!fork) return
+  try {
+    headBranches.value = await api.branches(fork.ownerUsername, fork.name)
+    newPull.value.headBranch = headBranches.value[0]?.name ?? ''
+  } catch (e) { error.value = e instanceof Error ? e.message : 'Failed to load fork branches' }
+}
+
 async function createPull() {
-  await api.createPull(params.owner, params.repo, newPull.value)
-  newPull.value = { title: '', body: '', headBranch: '', baseBranch: '' }
-  pulls.value = await api.listPulls(params.owner, params.repo)
+  const body: Parameters<typeof api.createPull>[2] = { ...newPull.value }
+  if (headSource.value !== 'self') {
+    const fork = forks.value.find((f) => String(f.id) === headSource.value)
+    if (!fork) { error.value = 'Select a head repository'; return }
+    body.headOwner = fork.ownerUsername
+    body.headRepo = fork.name
+  }
+  try {
+    await api.createPull(params.owner, params.repo, body)
+    newPull.value = { title: '', body: '', headBranch: '', baseBranch: '' }
+    pulls.value = await api.listPulls(params.owner, params.repo)
+  } catch (e) { error.value = e instanceof Error ? e.message : 'Could not create pull request' }
+}
+
+async function createUpstreamPull() {
+  if (!repo.value?.forkParent) return
+  const [parentOwner, parentRepo] = repo.value.forkParent.split('/')
+  try {
+    await api.createPull(parentOwner, parentRepo, {
+      ...upstreamPull.value, headOwner: params.owner, headRepo: params.repo,
+    })
+    window.location.href = `/${parentOwner}/${parentRepo}?tab=pulls`
+  } catch (e) { error.value = e instanceof Error ? e.message : 'Could not create pull request to upstream' }
 }
 
 async function createRelease() {
@@ -241,9 +340,25 @@ onMounted(async () => {
     repo.value = await api.getRepo(params.owner, params.repo)
     refName.value = String(route.query.ref || repo.value.defaultBranch)
     branches.value = await api.branches(params.owner, params.repo)
+    headBranches.value = branches.value
     if (branches.value.length > 0) {
       newPull.value.headBranch = branches.value[0].name
       newPull.value.baseBranch = repo.value.defaultBranch
+      upstreamPull.value.headBranch = branches.value[0].name
+    }
+    try {
+      forks.value = (await api.listRepos(params.owner)).filter((r) => r.forkOfId === repo.value?.id)
+    } catch {
+      forks.value = []
+    }
+    if (repo.value.forkParent) {
+      const [parentOwner, parentRepo] = repo.value.forkParent.split('/')
+      try {
+        upstreamBranches.value = await api.branches(parentOwner, parentRepo)
+        upstreamPull.value.baseBranch = upstreamBranches.value[0]?.name ?? ''
+      } catch {
+        upstreamBranches.value = []
+      }
     }
     if (tab.value === 'files') await loadFiles()
     await loadTab()

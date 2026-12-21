@@ -21,6 +21,8 @@ class Converters {
     @TypeConverter fun toPrState(value: String): PullRequestState = PullRequestState.valueOf(value)
     @TypeConverter fun fromCollabRole(value: CollaboratorRole): String = value.name
     @TypeConverter fun toCollabRole(value: String): CollaboratorRole = CollaboratorRole.valueOf(value)
+    @TypeConverter fun fromOrgRole(value: OrgRole): String = value.name
+    @TypeConverter fun toOrgRole(value: String): OrgRole = OrgRole.valueOf(value)
 }
 
 @Database(
@@ -31,9 +33,11 @@ class Converters {
         LabelEntity::class, IssueLabelEntity::class, PullRequestEntity::class,
         PrCommentEntity::class, ReleaseEntity::class, ReleaseAssetEntity::class,
         WebhookEntity::class, WebhookDeliveryEntity::class, BackupPeerEntity::class,
+        OrgEntity::class, OrgMemberEntity::class, TeamEntity::class, TeamMemberEntity::class,
+        TeamRepoEntity::class, StarEntity::class, WatchEntity::class, ActivityEntity::class,
         SettingEntity::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = false,
 )
 @TypeConverters(Converters::class)
@@ -51,6 +55,14 @@ abstract class PocketGitDatabase : RoomDatabase() {
     abstract fun releases(): ReleaseDao
     abstract fun webhooks(): WebhookDao
     abstract fun backupPeers(): BackupPeerDao
+    abstract fun orgs(): OrgDao
+    abstract fun orgMembers(): OrgMemberDao
+    abstract fun teams(): TeamDao
+    abstract fun teamMembers(): TeamMemberDao
+    abstract fun teamRepos(): TeamRepoDao
+    abstract fun stars(): StarDao
+    abstract fun watches(): WatchDao
+    abstract fun activities(): ActivityDao
     abstract fun settings(): SettingsDao
     abstract fun snapshot(): SnapshotDao
 
@@ -60,8 +72,26 @@ abstract class PocketGitDatabase : RoomDatabase() {
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
                     context.applicationContext, PocketGitDatabase::class.java, "pocketgit.db"
-                ).fallbackToDestructiveMigration().build().also { instance = it }
+                ).addMigrations(MIGRATION_1_2).fallbackToDestructiveMigration().build().also { instance = it }
             }
+
+        /** v1 -> v2: orgs/teams, forks, stars/watches/activity. Preserves all existing rows. */
+        val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE repos ADD COLUMN ownerOrgId INTEGER")
+                db.execSQL("ALTER TABLE repos ADD COLUMN forkOfId INTEGER")
+                db.execSQL("ALTER TABLE repos ADD COLUMN forkNetworkId INTEGER")
+                db.execSQL("ALTER TABLE pull_requests ADD COLUMN headRepoId INTEGER")
+                db.execSQL("CREATE TABLE IF NOT EXISTS `orgs` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `name` TEXT NOT NULL, `description` TEXT NOT NULL, `createdAt` INTEGER NOT NULL)")
+                db.execSQL("CREATE TABLE IF NOT EXISTS `org_members` (`orgId` INTEGER NOT NULL, `userId` INTEGER NOT NULL, `role` TEXT NOT NULL, PRIMARY KEY(`orgId`, `userId`))")
+                db.execSQL("CREATE TABLE IF NOT EXISTS `teams` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `orgId` INTEGER NOT NULL, `name` TEXT NOT NULL, `description` TEXT NOT NULL, `createdAt` INTEGER NOT NULL)")
+                db.execSQL("CREATE TABLE IF NOT EXISTS `team_members` (`teamId` INTEGER NOT NULL, `userId` INTEGER NOT NULL, PRIMARY KEY(`teamId`, `userId`))")
+                db.execSQL("CREATE TABLE IF NOT EXISTS `team_repos` (`teamId` INTEGER NOT NULL, `repoId` INTEGER NOT NULL, `access` TEXT NOT NULL, PRIMARY KEY(`teamId`, `repoId`))")
+                db.execSQL("CREATE TABLE IF NOT EXISTS `stars` (`userId` INTEGER NOT NULL, `repoId` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL, PRIMARY KEY(`userId`, `repoId`))")
+                db.execSQL("CREATE TABLE IF NOT EXISTS `watches` (`userId` INTEGER NOT NULL, `repoId` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL, PRIMARY KEY(`userId`, `repoId`))")
+                db.execSQL("CREATE TABLE IF NOT EXISTS `activities` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `repoId` INTEGER NOT NULL, `actorId` INTEGER NOT NULL, `kind` TEXT NOT NULL, `summary` TEXT NOT NULL, `createdAt` INTEGER NOT NULL)")
+            }
+        }
     }
 }
 
@@ -114,6 +144,9 @@ interface RepoDao {
     @androidx.room.Update suspend fun update(repo: RepoEntity)
     @androidx.room.Query("SELECT * FROM repos WHERE id = :id") suspend fun byId(id: Long): RepoEntity?
     @androidx.room.Query("SELECT * FROM repos WHERE ownerId = :ownerId AND name COLLATE NOCASE = :name") suspend fun byOwnerAndName(ownerId: Long, name: String): RepoEntity?
+    @androidx.room.Query("SELECT * FROM repos WHERE ownerOrgId = :orgId AND name COLLATE NOCASE = :name") suspend fun byOwnerOrgAndName(orgId: Long, name: String): RepoEntity?
+    @androidx.room.Query("SELECT * FROM repos WHERE forkNetworkId = :networkId ORDER BY createdAt") suspend fun byForkNetwork(networkId: Long): List<RepoEntity>
+    @androidx.room.Query("SELECT * FROM repos WHERE forkOfId = :parentId ORDER BY createdAt") suspend fun forksOf(parentId: Long): List<RepoEntity>
     @androidx.room.Query("SELECT * FROM repos ORDER BY updatedAt DESC") suspend fun all(): List<RepoEntity>
     @androidx.room.Query("SELECT * FROM repos WHERE visibility = 'PUBLIC' ORDER BY updatedAt DESC") suspend fun publicRepos(): List<RepoEntity>
     @androidx.room.Query("DELETE FROM repos WHERE id = :id") suspend fun delete(id: Long)
@@ -207,6 +240,83 @@ interface SettingsDao {
     @androidx.room.Query("SELECT * FROM settings") suspend fun all(): List<SettingEntity>
 }
 
+@Dao
+interface OrgDao {
+    @androidx.room.Insert suspend fun insert(org: OrgEntity): Long
+    @androidx.room.Update suspend fun update(org: OrgEntity)
+    @androidx.room.Query("SELECT * FROM orgs WHERE id = :id") suspend fun byId(id: Long): OrgEntity?
+    @androidx.room.Query("SELECT * FROM orgs WHERE name COLLATE NOCASE = :name") suspend fun byName(name: String): OrgEntity?
+    @androidx.room.Query("SELECT * FROM orgs ORDER BY name") suspend fun all(): List<OrgEntity>
+    @androidx.room.Query("DELETE FROM orgs WHERE id = :id") suspend fun delete(id: Long)
+}
+
+@Dao
+interface OrgMemberDao {
+    @androidx.room.Insert(onConflict = androidx.room.OnConflictStrategy.REPLACE) suspend fun upsert(m: OrgMemberEntity)
+    @androidx.room.Query("SELECT * FROM org_members WHERE orgId = :orgId ORDER BY userId") suspend fun byOrg(orgId: Long): List<OrgMemberEntity>
+    @androidx.room.Query("SELECT * FROM org_members WHERE orgId = :orgId AND userId = :userId") suspend fun find(orgId: Long, userId: Long): OrgMemberEntity?
+    @androidx.room.Query("SELECT * FROM org_members WHERE userId = :userId ORDER BY orgId") suspend fun byUser(userId: Long): List<OrgMemberEntity>
+    @androidx.room.Query("DELETE FROM org_members WHERE orgId = :orgId AND userId = :userId") suspend fun delete(orgId: Long, userId: Long)
+    @androidx.room.Query("DELETE FROM org_members WHERE orgId = :orgId") suspend fun deleteAll(orgId: Long)
+    @androidx.room.Query("SELECT COUNT(*) FROM org_members WHERE orgId = :orgId AND role = 'OWNER'") suspend fun ownerCount(orgId: Long): Int
+}
+
+@Dao
+interface TeamDao {
+    @androidx.room.Insert suspend fun insert(team: TeamEntity): Long
+    @androidx.room.Update suspend fun update(team: TeamEntity)
+    @androidx.room.Query("SELECT * FROM teams WHERE id = :id") suspend fun byId(id: Long): TeamEntity?
+    @androidx.room.Query("SELECT * FROM teams WHERE orgId = :orgId ORDER BY name") suspend fun byOrg(orgId: Long): List<TeamEntity>
+    @androidx.room.Query("DELETE FROM teams WHERE id = :id") suspend fun delete(id: Long)
+    @androidx.room.Query("DELETE FROM teams WHERE orgId = :orgId") suspend fun deleteAll(orgId: Long)
+}
+
+@Dao
+interface TeamMemberDao {
+    @androidx.room.Insert(onConflict = androidx.room.OnConflictStrategy.REPLACE) suspend fun insert(m: TeamMemberEntity)
+    @androidx.room.Query("SELECT * FROM team_members WHERE teamId = :teamId ORDER BY userId") suspend fun byTeam(teamId: Long): List<TeamMemberEntity>
+    @androidx.room.Query("SELECT * FROM team_members WHERE userId = :userId") suspend fun byUser(userId: Long): List<TeamMemberEntity>
+    @androidx.room.Query("DELETE FROM team_members WHERE teamId = :teamId AND userId = :userId") suspend fun delete(teamId: Long, userId: Long)
+    @androidx.room.Query("DELETE FROM team_members WHERE teamId = :teamId") suspend fun deleteAll(teamId: Long)
+}
+
+@Dao
+interface TeamRepoDao {
+    @androidx.room.Insert(onConflict = androidx.room.OnConflictStrategy.REPLACE) suspend fun upsert(link: TeamRepoEntity)
+    @androidx.room.Query("SELECT * FROM team_repos WHERE teamId = :teamId ORDER BY repoId") suspend fun byTeam(teamId: Long): List<TeamRepoEntity>
+    @androidx.room.Query("SELECT * FROM team_repos WHERE repoId = :repoId") suspend fun byRepo(repoId: Long): List<TeamRepoEntity>
+    @androidx.room.Query("DELETE FROM team_repos WHERE teamId = :teamId AND repoId = :repoId") suspend fun delete(teamId: Long, repoId: Long)
+    @androidx.room.Query("DELETE FROM team_repos WHERE teamId = :teamId") suspend fun deleteAll(teamId: Long)
+    @androidx.room.Query("DELETE FROM team_repos WHERE repoId = :repoId") suspend fun deleteAllForRepo(repoId: Long)
+}
+
+@Dao
+interface StarDao {
+    @androidx.room.Insert(onConflict = androidx.room.OnConflictStrategy.REPLACE) suspend fun insert(star: StarEntity)
+    @androidx.room.Query("SELECT COUNT(*) FROM stars WHERE repoId = :repoId") suspend fun countForRepo(repoId: Long): Int
+    @androidx.room.Query("SELECT EXISTS(SELECT 1 FROM stars WHERE userId = :userId AND repoId = :repoId)") suspend fun isStarred(userId: Long, repoId: Long): Boolean
+    @androidx.room.Query("SELECT * FROM stars WHERE userId = :userId ORDER BY createdAt DESC") suspend fun byUser(userId: Long): List<StarEntity>
+    @androidx.room.Query("DELETE FROM stars WHERE userId = :userId AND repoId = :repoId") suspend fun delete(userId: Long, repoId: Long)
+    @androidx.room.Query("DELETE FROM stars WHERE repoId = :repoId") suspend fun deleteAllForRepo(repoId: Long)
+}
+
+@Dao
+interface WatchDao {
+    @androidx.room.Insert(onConflict = androidx.room.OnConflictStrategy.REPLACE) suspend fun insert(watch: WatchEntity)
+    @androidx.room.Query("SELECT EXISTS(SELECT 1 FROM watches WHERE userId = :userId AND repoId = :repoId)") suspend fun isWatching(userId: Long, repoId: Long): Boolean
+    @androidx.room.Query("SELECT * FROM watches WHERE userId = :userId ORDER BY createdAt DESC") suspend fun byUser(userId: Long): List<WatchEntity>
+    @androidx.room.Query("DELETE FROM watches WHERE userId = :userId AND repoId = :repoId") suspend fun delete(userId: Long, repoId: Long)
+    @androidx.room.Query("DELETE FROM watches WHERE repoId = :repoId") suspend fun deleteAllForRepo(repoId: Long)
+}
+
+@Dao
+interface ActivityDao {
+    @androidx.room.Insert suspend fun insert(a: ActivityEntity)
+    @androidx.room.Query("SELECT * FROM activities ORDER BY createdAt DESC, id DESC LIMIT :limit") suspend fun recent(limit: Int): List<ActivityEntity>
+    @androidx.room.Query("SELECT * FROM activities WHERE repoId IN (:repoIds) ORDER BY createdAt DESC, id DESC LIMIT :limit") suspend fun forRepos(repoIds: List<Long>, limit: Int): List<ActivityEntity>
+    @androidx.room.Query("DELETE FROM activities WHERE repoId = :repoId") suspend fun deleteAllForRepo(repoId: Long)
+}
+
 /** Read-all / delete-all accessors used only by backup snapshot export/import. */
 @Dao
 interface SnapshotDao {
@@ -239,4 +349,20 @@ interface SnapshotDao {
     @androidx.room.Query("DELETE FROM pr_comments") suspend fun prCommentsDeleteAll()
     @androidx.room.Query("DELETE FROM releases") suspend fun releasesDeleteAll()
     @androidx.room.Query("DELETE FROM release_assets") suspend fun releaseAssetsDeleteAll()
+    @androidx.room.Query("SELECT * FROM orgs ORDER BY id") suspend fun orgsAll(): List<OrgEntity>
+    @androidx.room.Query("DELETE FROM orgs") suspend fun orgsDeleteAll()
+    @androidx.room.Query("SELECT * FROM org_members ORDER BY orgId, userId") suspend fun orgMembersAll(): List<OrgMemberEntity>
+    @androidx.room.Query("DELETE FROM org_members") suspend fun orgMembersDeleteAll()
+    @androidx.room.Query("SELECT * FROM teams ORDER BY id") suspend fun teamsAll(): List<TeamEntity>
+    @androidx.room.Query("DELETE FROM teams") suspend fun teamsDeleteAll()
+    @androidx.room.Query("SELECT * FROM team_members ORDER BY teamId, userId") suspend fun teamMembersAll(): List<TeamMemberEntity>
+    @androidx.room.Query("DELETE FROM team_members") suspend fun teamMembersDeleteAll()
+    @androidx.room.Query("SELECT * FROM team_repos ORDER BY teamId, repoId") suspend fun teamReposAll(): List<TeamRepoEntity>
+    @androidx.room.Query("DELETE FROM team_repos") suspend fun teamReposDeleteAll()
+    @androidx.room.Query("SELECT * FROM stars ORDER BY userId, repoId") suspend fun starsAll(): List<StarEntity>
+    @androidx.room.Query("DELETE FROM stars") suspend fun starsDeleteAll()
+    @androidx.room.Query("SELECT * FROM watches ORDER BY userId, repoId") suspend fun watchesAll(): List<WatchEntity>
+    @androidx.room.Query("DELETE FROM watches") suspend fun watchesDeleteAll()
+    @androidx.room.Query("SELECT * FROM activities ORDER BY id") suspend fun activitiesAll(): List<ActivityEntity>
+    @androidx.room.Query("DELETE FROM activities") suspend fun activitiesDeleteAll()
 }

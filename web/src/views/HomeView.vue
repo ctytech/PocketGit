@@ -8,8 +8,9 @@
       <strong>{{ repo.ownerUsername }}/{{ repo.name }}</strong>
     </router-link>
     <span class="badge" :class="{ private: repo.visibility === 'PRIVATE' }">{{ repo.visibility.toLowerCase() }}</span>
+    <span v-if="repo.forkParent" class="badge">fork of {{ repo.forkParent }}</span>
     <p>{{ repo.description }}</p>
-    <p class="muted">Updated {{ formatDate(repo.updatedAt) }}</p>
+    <p class="muted">★ {{ repo.starCount || 0 }} · Updated {{ formatDate(repo.updatedAt) }}</p>
   </div>
   <p v-if="!loading && repos.length === 0" class="muted">No repositories yet.</p>
 </template>

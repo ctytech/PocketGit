@@ -56,6 +56,7 @@ android {
 
 tasks.register<Copy>("syncWebAssets") {
     description = "Copies the built Vue SPA (web/dist) into the APK assets."
+    doFirst { delete("src/main/assets/web") }
     from("../web/dist")
     into("src/main/assets/web")
     onlyIf { file("../web/dist/index.html").exists() }

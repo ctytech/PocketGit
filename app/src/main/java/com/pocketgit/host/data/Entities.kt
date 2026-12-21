@@ -16,6 +16,8 @@ enum class IssueState { OPEN, CLOSED }
 enum class PullRequestState { OPEN, MERGED, CLOSED }
 @Serializable
 enum class CollaboratorRole { READ, WRITE, ADMIN }
+@Serializable
+enum class OrgRole { OWNER, MEMBER }
 
 @Serializable
 @Entity(tableName = "users")
@@ -81,6 +83,12 @@ data class RepoEntity(
     val description: String = "",
     val visibility: Visibility = Visibility.PUBLIC,
     val defaultBranch: String = "main",
+    // Org-owned repos: ownerId is 0 and ownerOrgId names the owning org.
+    val ownerOrgId: Long? = null,
+    // Forks: forkOfId is the immediate parent repo; forkNetworkId is the
+    // root repo of the fork network (null for non-forks).
+    val forkOfId: Long? = null,
+    val forkNetworkId: Long? = null,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
 )
@@ -143,6 +151,9 @@ data class PullRequestEntity(
     val body: String = "",
     val headBranch: String,
     val baseBranch: String,
+    // Cross-repo PRs: headRepoId is the fork whose branch is merged into
+    // this (base) repo. Null means the head branch lives in this repo.
+    val headRepoId: Long? = null,
     val state: PullRequestState = PullRequestState.OPEN,
     val mergedSha: String? = null,
     val mergedBy: Long? = null,
@@ -217,6 +228,75 @@ data class BackupPeerEntity(
     val pairedAt: Long = System.currentTimeMillis(),
     val lastSyncAt: Long? = null,
     val lastSyncOk: Boolean? = null,
+)
+
+@Serializable
+@Entity(tableName = "orgs")
+data class OrgEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val description: String = "",
+    val createdAt: Long = System.currentTimeMillis(),
+)
+
+@Serializable
+@Entity(tableName = "org_members", primaryKeys = ["orgId", "userId"])
+data class OrgMemberEntity(
+    val orgId: Long,
+    val userId: Long,
+    val role: OrgRole = OrgRole.MEMBER,
+)
+
+@Serializable
+@Entity(tableName = "teams")
+data class TeamEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val orgId: Long,
+    val name: String,
+    val description: String = "",
+    val createdAt: Long = System.currentTimeMillis(),
+)
+
+@Serializable
+@Entity(tableName = "team_members", primaryKeys = ["teamId", "userId"])
+data class TeamMemberEntity(
+    val teamId: Long,
+    val userId: Long,
+)
+
+@Serializable
+@Entity(tableName = "team_repos", primaryKeys = ["teamId", "repoId"])
+data class TeamRepoEntity(
+    val teamId: Long,
+    val repoId: Long,
+    val access: CollaboratorRole,
+)
+
+@Serializable
+@Entity(tableName = "stars", primaryKeys = ["userId", "repoId"])
+data class StarEntity(
+    val userId: Long,
+    val repoId: Long,
+    val createdAt: Long = System.currentTimeMillis(),
+)
+
+@Serializable
+@Entity(tableName = "watches", primaryKeys = ["userId", "repoId"])
+data class WatchEntity(
+    val userId: Long,
+    val repoId: Long,
+    val createdAt: Long = System.currentTimeMillis(),
+)
+
+@Serializable
+@Entity(tableName = "activities")
+data class ActivityEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val repoId: Long,
+    val actorId: Long,
+    val kind: String, // PUSH, ISSUE_OPENED, ISSUE_COMMENTED, PR_OPENED, PR_MERGED, PR_COMMENTED, RELEASE_CREATED, FORKED
+    val summary: String,
+    val createdAt: Long = System.currentTimeMillis(),
 )
 
 @Serializable

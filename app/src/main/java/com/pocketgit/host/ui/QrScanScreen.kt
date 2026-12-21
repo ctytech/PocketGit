@@ -2,6 +2,8 @@ package com.pocketgit.host.ui
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.os.Handler
+import android.os.Looper
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
@@ -27,11 +29,22 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.util.EnumMap
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Scans a backup-pairing QR code produced by the primary's Backup screen.
  * Decodes {"type":"pocketgit-pair","url":...,"token":...} and returns the
- * fields via onScanned. Manual URL + token entry remains available.
+ * fields via onScanned (always on the main thread, exactly once).
+ * Manual URL + token entry remains available on the Backup screen.
+ *
+ * Robustness notes (this screen crashed on real devices before):
+ *  - ProcessCameraProvider is obtained asynchronously via a listener on
+ *    the main executor, never with a blocking `.get()` on the main
+ *    thread, and binding failures are caught and surfaced as a message
+ *    instead of crashing.
+ *  - The analyzer runs on a background thread, so `onScanned` is posted
+ *    back to the main thread (navigation must not run off-main).
+ *  - The analyzer executor is created once and shut down on dispose.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -41,8 +54,10 @@ fun QrScanScreen(onScanned: (url: String, token: String) -> Unit, onCancel: () -
     var hasPermission by remember {
         mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
     }
+    var cameraError by remember { mutableStateOf<String?>(null) }
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         hasPermission = it
+        if (!it) cameraError = "Camera permission was denied. You can enter the URL and token manually on the Backup screen."
     }
     LaunchedEffect(Unit) {
         if (!hasPermission) permissionLauncher.launch(Manifest.permission.CAMERA)
@@ -50,37 +65,73 @@ fun QrScanScreen(onScanned: (url: String, token: String) -> Unit, onCancel: () -
 
     Scaffold(topBar = { TopAppBar(title = { Text("Scan pairing QR code") }, navigationIcon = { IconButton(onClick = onCancel) { Text("←") } }) }) { padding ->
         if (!hasPermission) {
-            Text("Camera permission is required to scan. You can enter the URL and token manually on the Backup screen.", modifier = Modifier.padding(padding).padding(16.dp))
+            Text(
+                cameraError ?: "Requesting camera permission…",
+                modifier = Modifier.padding(padding).padding(16.dp),
+            )
             return@Scaffold
         }
         val previewView = remember { PreviewView(context).apply { implementationMode = PreviewView.ImplementationMode.PERFORMANCE } }
-        LaunchedEffect(hasPermission) {
-            val cameraProvider = ProcessCameraProvider.getInstance(context).get()
-            val preview = Preview.Builder().build().apply { surfaceProvider = previewView.surfaceProvider }
-            val analysis = ImageAnalysis.Builder()
-                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                .build()
-            analysis.setAnalyzer(Executors.newSingleThreadExecutor()) { imageProxy ->
-                try {
-                    val luminance = imageProxy.toLuminanceSource() ?: return@setAnalyzer
-                    val result = runCatching {
-                        MultiFormatReader().apply {
-                            setHints(EnumMap<DecodeHintType, Any>(DecodeHintType::class.java).apply { put(DecodeHintType.POSSIBLE_FORMATS, listOf(BarcodeFormat.QR_CODE)) })
-                        }.decode(BinaryBitmap(HybridBinarizer(luminance)))
-                    }.getOrNull()
-                    if (result != null) {
-                        parsePairing(result.text)?.let { (url, token) -> onScanned(url, token) }
+        val scanned = remember { AtomicBoolean(false) }
+        val analyzerExecutor = remember { Executors.newSingleThreadExecutor() }
+        DisposableEffect(lifecycleOwner) {
+            // bindToLifecycle unbinds automatically when the lifecycle is
+            // destroyed; only the analyzer executor needs explicit cleanup.
+            onDispose { analyzerExecutor.shutdown() }
+        }
+        LaunchedEffect(hasPermission, previewView) {
+            if (!hasPermission) return@LaunchedEffect
+            val providerFuture = ProcessCameraProvider.getInstance(context)
+            providerFuture.addListener({
+                runCatching {
+                    val cameraProvider = providerFuture.get()
+                    val preview = Preview.Builder().build().apply { surfaceProvider = previewView.surfaceProvider }
+                    val analysis = ImageAnalysis.Builder()
+                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                        .build()
+                    analysis.setAnalyzer(analyzerExecutor) { imageProxy ->
+                        try {
+                            val luminance = imageProxy.toLuminanceSource() ?: return@setAnalyzer
+                            val result = runCatching {
+                                MultiFormatReader().apply {
+                                    setHints(
+                                        EnumMap<DecodeHintType, Any>(DecodeHintType::class.java).apply {
+                                            put(DecodeHintType.POSSIBLE_FORMATS, listOf(BarcodeFormat.QR_CODE))
+                                        }
+                                    )
+                                }.decode(BinaryBitmap(HybridBinarizer(luminance)))
+                            }.getOrNull()
+                            if (result != null && scanned.compareAndSet(false, true)) {
+                                parsePairing(result.text)?.let { (url, token) ->
+                                    // Analyzer thread -> post navigation to main.
+                                    Handler(Looper.getMainLooper()).post { onScanned(url, token) }
+                                }
+                            }
+                        } finally {
+                            imageProxy.close()
+                        }
                     }
-                } finally {
-                    imageProxy.close()
+                    cameraProvider.unbindAll()
+                    // Prefer the back camera; fall back to the front camera
+                    // (emulators often have only one) instead of failing.
+                    val selector = runCatching {
+                        CameraSelector.DEFAULT_BACK_CAMERA
+                        cameraProvider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)
+                    }.getOrDefault(false).let {
+                        if (it) CameraSelector.DEFAULT_BACK_CAMERA else CameraSelector.DEFAULT_FRONT_CAMERA
+                    }
+                    cameraProvider.bindToLifecycle(lifecycleOwner, selector, preview, analysis)
+                }.onFailure { e ->
+                    cameraError = "Camera could not be started: ${e.message}. You can enter the URL and token manually on the Backup screen."
                 }
-            }
-            runCatching {
-                cameraProvider.unbindAll()
-                cameraProvider.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
+            }, ContextCompat.getMainExecutor(context))
+        }
+        Box(modifier = Modifier.padding(padding).fillMaxSize()) {
+            AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
+            if (cameraError != null) {
+                Text(cameraError!!, modifier = Modifier.padding(16.dp))
             }
         }
-        AndroidView(factory = { previewView }, modifier = Modifier.padding(padding).fillMaxSize())
     }
 }
 

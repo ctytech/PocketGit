@@ -64,11 +64,50 @@ POST `/{number}/comments` (`{body}`), GET `/{number}/labels`,
 PUT `/{number}/labels` (`{labels: [names]}`). Labels are managed per repo:
 GET/POST `/repos/{owner}/{repo}/labels`.
 
-## Pull requests (same-repo, branch to branch)
+## Forks, stars, watches, activity
 
-`{owner}/{repo}/pulls` — GET list, POST `{title, body, headBranch, baseBranch}`,
+| Method | Path | Auth | Notes |
+|---|---|---|---|
+| POST | `/repos/{owner}/{repo}/fork` | session + view | Fork into the caller's account → `{fork: RepoDto}` (idempotent: returns the existing fork) |
+| POST | `/repos/{owner}/{repo}/sync` | writer | Sync a fork from its parent upstream → `{syncedBranches}` |
+| GET | `/repos/{owner}/{repo}/star` | view | `{starred, count}` |
+| POST / DELETE | `/repos/{owner}/{repo}/star` | session + view | star / unstar |
+| GET | `/repos/{owner}/{repo}/watch` | view | `{watching}` |
+| POST / DELETE | `/repos/{owner}/{repo}/watch` | session | watch / unwatch |
+| GET | `/activity` | session | Recent events (push, issues, PRs, releases, forks) for repos the user can view |
+
+`RepoDto` now also carries `ownerOrgId`, `forkOfId`, `forkNetworkId`,
+`forkParent` (`"owner/repo"`), `starCount`, `starred`, and `watching`.
+
+## Pull requests (same-repo and cross-repo)
+
+`{owner}/{repo}/pulls` — GET list, POST `{title, body, headBranch, baseBranch,
+headOwner?, headRepo?}` (omit `headOwner`/`headRepo` for same-repo; set them
+for a fork-to-upstream PR — the author need only view the head repo),
 GET `/{number}`, PATCH `/{number}` (`{title?, body?, state?}`),
-POST `/{number}/comments`, POST `/{number}/merge` → `{merged: true, sha}`.
+GET `/{number}/diff` (works cross-repo), POST `/{number}/comments`,
+POST `/{number}/merge` → `{merged: true, sha}` (cross-repo merges always
+create a merge commit).
+
+## Organizations & teams
+
+Orgs own repositories (`ownerOrgId` on the repo, `ownerId` = 0).
+Effective repo access = global admin > org owner > highest team access >
+direct collaborator. Team access is `READ` / `WRITE` / `ADMIN`.
+
+| Method | Path | Auth | Notes |
+|---|---|---|---|
+| GET | `/orgs` | session | Orgs the caller belongs to |
+| POST | `/orgs` | session | `{name, description}` → creator becomes OWNER |
+| GET | `/orgs/{name}` | session | Org metadata + caller's role |
+| POST | `/orgs/{name}/repos` | org owner | Create a repo under the org |
+| GET | `/orgs/{name}/members` | member | List members |
+| POST / DELETE | `/orgs/{name}/members/{username}` | org owner | `{role: "OWNER"\|"MEMBER"}`; last owner protected |
+| GET / POST | `/orgs/{name}/teams` | member / org owner | List / create `{name, description}` |
+| GET / PATCH / DELETE | `/orgs/{name}/teams/{teamId}` | member / org owner | |
+| GET / POST / DELETE | `/orgs/{name}/teams/{teamId}/members[/{username}]` | member / org owner | Added user must be an org member |
+| GET | `/orgs/{name}/teams/{teamId}/repos` | member | Team repo access list |
+| PUT / DELETE | `/orgs/{name}/teams/{teamId}/repos/{owner}/{repo}` | org owner | `{access: "READ"\|"WRITE"\|"ADMIN"}`; org repos only |
 
 ## Releases
 

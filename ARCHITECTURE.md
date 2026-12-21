@@ -140,6 +140,15 @@ extracts the archive, commits, and pushes back.
   upload-pack POST, so `SyncEngine` fetches repos with a raw-socket
   smart-HTTP upload-pack client (GET info/refs, POST want + done, import
   the packfile with `PackParser`, force-update refs) instead.
+- **Orgs/forks (schema v2, `MIGRATION_1_2`)**: org-owned repos carry
+  `ownerOrgId` (user `ownerId` = 0); forks carry `forkOfId` /
+  `forkNetworkId`. Effective repo access resolves admin > org owner >
+  highest team access > direct collaborator (`AuthService.repoAccess`).
+  Forks are local bare clones; sync fetches upstream branches into
+  `refs/remotes/upstream/*` and fast-forwards non-diverged local
+  branches; cross-repo PRs merge via a temp clone with a `fork` remote.
+  Stars/watches/activity are plain tables in the DB snapshot, so replica
+  sync carries them with the rest of the metadata.
 - **Emulator note**: port 8080 is held by an emulator-side listener, so
   emulator verification uses port 18081 (changed in the phone GUI).
 

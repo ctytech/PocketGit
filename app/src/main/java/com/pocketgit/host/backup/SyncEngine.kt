@@ -39,6 +39,14 @@ import java.net.URL
     val releases: List<ReleaseEntity> = emptyList(),
     val releaseAssets: List<ReleaseAssetEntity> = emptyList(),
     val webhooks: List<WebhookEntity> = emptyList(),
+    val orgs: List<OrgEntity> = emptyList(),
+    val orgMembers: List<OrgMemberEntity> = emptyList(),
+    val teams: List<TeamEntity> = emptyList(),
+    val teamMembers: List<TeamMemberEntity> = emptyList(),
+    val teamRepos: List<TeamRepoEntity> = emptyList(),
+    val stars: List<StarEntity> = emptyList(),
+    val watches: List<WatchEntity> = emptyList(),
+    val activities: List<ActivityEntity> = emptyList(),
 )
 
 val SnapshotJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
@@ -66,6 +74,14 @@ class SyncEngine(
         releases = db.snapshot().releasesAll(),
         releaseAssets = db.snapshot().releaseAssetsAll(),
         webhooks = db.snapshot().webhooksAll(),
+        orgs = db.snapshot().orgsAll(),
+        orgMembers = db.snapshot().orgMembersAll(),
+        teams = db.snapshot().teamsAll(),
+        teamMembers = db.snapshot().teamMembersAll(),
+        teamRepos = db.snapshot().teamReposAll(),
+        stars = db.snapshot().starsAll(),
+        watches = db.snapshot().watchesAll(),
+        activities = db.snapshot().activitiesAll(),
     )
 
     suspend fun exportSnapshotJson(): String = SnapshotJson.encodeToString(exportSnapshot())
@@ -90,6 +106,14 @@ class SyncEngine(
             db.snapshot().releasesDeleteAll()
             db.snapshot().releaseAssetsDeleteAll()
             db.snapshot().webhooksDeleteAll()
+            db.snapshot().orgsDeleteAll()
+            db.snapshot().orgMembersDeleteAll()
+            db.snapshot().teamsDeleteAll()
+            db.snapshot().teamMembersDeleteAll()
+            db.snapshot().teamReposDeleteAll()
+            db.snapshot().starsDeleteAll()
+            db.snapshot().watchesDeleteAll()
+            db.snapshot().activitiesDeleteAll()
 
             // Room @Insert respects a non-zero autoGenerate id, so snapshot
             // rows keep their primary keys (primary wins).
@@ -108,6 +132,14 @@ class SyncEngine(
             snap.releases.forEach { db.releases().insert(it) }
             snap.releaseAssets.forEach { db.releases().insertAsset(it) }
             snap.webhooks.forEach { db.webhooks().insert(it) }
+            snap.orgs.forEach { db.orgs().insert(it) }
+            snap.orgMembers.forEach { db.orgMembers().upsert(it) }
+            snap.teams.forEach { db.teams().insert(it) }
+            snap.teamMembers.forEach { db.teamMembers().insert(it) }
+            snap.teamRepos.forEach { db.teamRepos().upsert(it) }
+            snap.stars.forEach { db.stars().insert(it) }
+            snap.watches.forEach { db.watches().insert(it) }
+            snap.activities.forEach { db.activities().insert(it) }
         }
     }
 
@@ -119,8 +151,10 @@ class SyncEngine(
         // Resolve owners from the snapshot, not the local DB: a fresh
         // replica has no users until importSnapshot() runs below.
         val usernameById = snap.users.associate { it.id to it.username }
+        val orgNameById = snap.orgs.associate { it.id to it.name }
         for (repo in snap.repos) {
-            val owner = usernameById[repo.ownerId] ?: continue
+            val owner = (if (repo.ownerOrgId != null) orgNameById[repo.ownerOrgId] else usernameById[repo.ownerId])
+                ?: continue
             val dir = git.repoDir(owner, repo.name)
             android.util.Log.i("PocketGit", "Sync: fetching $owner/${repo.name} -> $dir")
             fetchRepoRaw(base, owner, repo.name, token, dir)

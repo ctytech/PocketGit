@@ -67,6 +67,164 @@ class GitService(private val root: File) {
         if (dir.exists()) dir.deleteRecursively()
     }
 
+    /**
+     * Creates a bare fork of [srcOwner]/[srcRepo] at [dstOwner]/[dstRepo],
+     * copying all branches and tags. Returns the new repo directory.
+     */
+    fun forkRepo(srcOwner: String, srcRepo: String, dstOwner: String, dstRepo: String): File {
+        val src = repoDir(srcOwner, srcRepo)
+        val dst = repoDir(dstOwner, dstRepo)
+        if (!src.exists()) throw GitException("Repository $srcOwner/$srcRepo not found")
+        if (dst.exists()) throw GitException("Repository $dstOwner/$dstRepo already exists")
+        dst.parentFile?.mkdirs()
+        val default = runCatching { defaultBranch(srcOwner, srcRepo) }.getOrDefault("main")
+        runCatching {
+            Git.cloneRepository().setURI(src.absolutePath).setDirectory(dst)
+                .setBare(true).setCloneAllBranches(true).call().use { }
+        }.onFailure {
+            // Empty source (no commits yet): clone has nothing to copy.
+            if (!exists(dstOwner, dstRepo)) {
+                Git.init().setBare(true).setDirectory(dst).call().use { }
+            }
+        }
+        if (!exists(dstOwner, dstRepo)) throw GitException("Fork failed")
+        File(dst, Constants.HEAD).writeText("ref: ${Constants.R_HEADS}$default\n")
+        return dst
+    }
+
+    /**
+     * Syncs a fork with its upstream: fetches every upstream branch into
+     * the refs/remotes/upstream namespace, then fast-forwards any fork
+     * branch that has not diverged. Returns the sorted upstream branch
+     * names that were fetched.
+     */
+    fun syncFork(forkOwner: String, forkRepo: String, upstreamOwner: String, upstreamRepo: String): List<String> {
+        val upstream = repoDir(upstreamOwner, upstreamRepo)
+        if (!exists(forkOwner, forkRepo)) throw GitException("Repository $forkOwner/$forkRepo not found")
+        if (!exists(upstreamOwner, upstreamRepo)) throw GitException("Upstream $upstreamOwner/$upstreamRepo not found")
+        open(forkOwner, forkRepo).use { repoObj ->
+            val remote = repoObj.config.getString("remote", "upstream", "url")
+            if (remote != upstream.absolutePath) {
+                repoObj.config.setString("remote", "upstream", "url", upstream.absolutePath)
+                repoObj.config.setString("remote", "upstream", "fetch", "+refs/heads/*:refs/remotes/upstream/*")
+                repoObj.config.save()
+            }
+            Git.wrap(repoObj).fetch()
+                .setRemote("upstream")
+                .setRefSpecs(org.eclipse.jgit.transport.RefSpec("+refs/heads/*:refs/remotes/upstream/*"))
+                .call()
+        }
+        // Fast-forward local branches that are behind and haven't diverged.
+        val upstreamBranches = listBranches(upstreamOwner, upstreamRepo).map { it.name }
+        for (branch in upstreamBranches) {
+            val localSha = resolveCommit(forkOwner, forkRepo, branch)?.name()
+            val upstreamSha = resolveCommit(forkOwner, forkRepo, "refs/remotes/upstream/$branch")?.name()
+            if (localSha != null && upstreamSha != null && localSha != upstreamSha &&
+                isAncestor(forkOwner, forkRepo, localSha, upstreamSha)
+            ) {
+                open(forkOwner, forkRepo).use { repoObj ->
+                    val update = repoObj.updateRef(Constants.R_HEADS + branch)
+                    update.setNewObjectId(org.eclipse.jgit.lib.ObjectId.fromString(upstreamSha))
+                    update.setForceUpdate(true)
+                    update.update()
+                }
+            }
+        }
+        return upstreamBranches.sorted()
+    }
+
+    /**
+     * Merges [headBranch] from [headOwner]/[headRepo] into [baseBranch] of
+     * [baseOwner]/[baseRepo], always as a merge commit (cross-repo merges
+     * never fast-forward, matching GitHub behaviour). Returns the merge
+     * commit sha. Throws GitException on conflict.
+     */
+    fun mergeCrossRepo(
+        baseOwner: String, baseRepo: String, headOwner: String, headRepo: String,
+        baseBranch: String, headBranch: String, authorName: String, authorEmail: String, message: String,
+    ): String {
+        val base = repoDir(baseOwner, baseRepo)
+        val head = repoDir(headOwner, headRepo)
+        if (!exists(baseOwner, baseRepo)) throw GitException("Repository $baseOwner/$baseRepo not found")
+        if (!exists(headOwner, headRepo)) throw GitException("Repository $headOwner/$headRepo not found")
+        val tmp = Files.createTempDirectory("pocketgit-xmerge").toFile()
+        try {
+            Git.cloneRepository().setURI(base.absolutePath).setDirectory(tmp).setCloneAllBranches(true).call().use { git ->
+                git.repository.config.setString("user", null, "name", authorName)
+                git.repository.config.setString("user", null, "email", authorEmail)
+                git.repository.config.save()
+                git.remoteAdd().setName("fork").setUri(org.eclipse.jgit.transport.URIish(head.absolutePath)).call()
+                git.fetch().setRemote("fork")
+                    .setRefSpecs(org.eclipse.jgit.transport.RefSpec("+refs/heads/$headBranch:refs/remotes/fork/$headBranch"))
+                    .call()
+                git.checkout().setName(baseBranch).call()
+                val headRef = git.repository.resolve(Constants.R_REMOTES + "fork/$headBranch")
+                    ?: throw GitException("Head branch '$headBranch' not found in $headOwner/$headRepo")
+                val result: MergeResult = git.merge()
+                    .include(headRef)
+                    .setFastForward(org.eclipse.jgit.api.MergeCommand.FastForwardMode.NO_FF)
+                    .setCommit(true)
+                    .setMessage(message)
+                    .setStrategy(MergeStrategy.RESOLVE)
+                    .call()
+                if (result.mergeStatus == MergeResult.MergeStatus.CONFLICTING) {
+                    throw GitException("Merge conflict between $baseBranch and $headBranch")
+                }
+                val merged = git.repository.resolve(Constants.HEAD) ?: throw GitException("Merge did not produce a commit")
+                git.push().setRefSpecs(org.eclipse.jgit.transport.RefSpec(Constants.R_HEADS + baseBranch + ":" + Constants.R_HEADS + baseBranch)).call()
+                return merged.name()
+            }
+        } finally {
+            tmp.deleteRecursively()
+        }
+    }
+
+    /**
+     * Diff between a base branch in [baseOwner]/[baseRepo] and a head
+     * branch in [headOwner]/[headRepo] (same repo when the owners match).
+     * Fetches the head commit into a temp clone so both trees are local.
+     */
+    fun diffCrossRepo(
+        baseOwner: String, baseRepo: String, headOwner: String, headRepo: String,
+        baseBranch: String, headBranch: String,
+    ): List<DiffFile> {
+        val base = repoDir(baseOwner, baseRepo)
+        val head = repoDir(headOwner, headRepo)
+        if (!exists(baseOwner, baseRepo)) throw GitException("Repository $baseOwner/$baseRepo not found")
+        if (!exists(headOwner, headRepo)) throw GitException("Repository $headOwner/$headRepo not found")
+        val tmp = Files.createTempDirectory("pocketgit-xdiff").toFile()
+        try {
+            Git.cloneRepository().setURI(base.absolutePath).setDirectory(tmp).setCloneAllBranches(true).call().use { git ->
+                if (headOwner != baseOwner || headRepo != baseRepo) {
+                    git.remoteAdd().setName("fork").setUri(org.eclipse.jgit.transport.URIish(head.absolutePath)).call()
+                    git.fetch().setRemote("fork")
+                        .setRefSpecs(org.eclipse.jgit.transport.RefSpec("+refs/heads/$headBranch:refs/remotes/fork/$headBranch"))
+                        .call()
+                }
+                val repoObj = git.repository
+                val from = repoObj.resolve("$baseBranch^{commit}") ?: throw GitException("Ref '$baseBranch' not found")
+                val toRef = if (headOwner == baseOwner && headRepo == baseRepo) headBranch else "refs/remotes/fork/$headBranch"
+                val to = repoObj.resolve("$toRef^{commit}") ?: throw GitException("Head branch '$headBranch' not found")
+                RevWalk(repoObj).use { walk ->
+                    val entries = DiffFormatter(java.io.OutputStream.nullOutputStream()).apply { setRepository(repoObj) }
+                        .scan(walk.parseCommit(from).tree, walk.parseCommit(to).tree)
+                    return entries.map { entry ->
+                        val out = ByteArrayOutputStream()
+                        DiffFormatter(out).apply { setRepository(repoObj) }.format(entry)
+                        DiffFile(
+                            path = entry.newPath ?: entry.oldPath ?: "",
+                            oldPath = entry.oldPath, newPath = entry.newPath,
+                            changeType = entry.changeType.name,
+                            patch = String(out.toByteArray(), StandardCharsets.UTF_8),
+                        )
+                    }
+                }
+            }
+        } finally {
+            tmp.deleteRecursively()
+        }
+    }
+
     fun open(owner: String, repo: String): Repository {
         val dir = repoDir(owner, repo)
         if (!dir.exists()) throw GitException("Repository $owner/$repo not found")

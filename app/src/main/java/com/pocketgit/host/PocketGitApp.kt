@@ -17,6 +17,7 @@ class AppContainer(val context: Context) {
     val storage: StorageManager = StorageManager(context, db.settings())
     val auth: AuthService = AuthService(
         db.users(), db.invites(), db.sessions(), db.tokens(), db.sshKeys(), db.repos(), db.collaborators(),
+        db.orgMembers(), db.teamMembers(), db.teamRepos(),
     )
     val webhooks: WebhookService = WebhookService(db.webhooks())
     val sync: SyncEngine = SyncEngine(db, git, storage.assetsRoot)
@@ -62,7 +63,7 @@ class AppContainer(val context: Context) {
             // summary is logged and the repo mirrored by repo id lookup.
             val repo = db.repos().byId(repoId)
             if (repo != null) {
-                val ownerName = db.users().byId(repo.ownerId)?.username ?: return@PocketGitSshServer
+                val ownerName = services.ownerNameFor(repo) ?: return@PocketGitSshServer
                 pushHandler.handle(repoId, ownerName, repo.name, summary)
             }
         },

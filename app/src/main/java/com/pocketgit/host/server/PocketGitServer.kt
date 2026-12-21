@@ -14,6 +14,7 @@ import io.ktor.server.netty.Netty
 import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.server.plugins.statuspages.StatusPages
 import io.ktor.server.response.respond
+import io.ktor.server.routing.get
 import io.ktor.server.routing.routing
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.asStateFlow
@@ -48,20 +49,42 @@ class ServerServices(
     suspend fun serverRole(): ServerRole = db.settings().serverRole()
     suspend fun isReplica(): Boolean = serverRole() == ServerRole.REPLICA
 
-    suspend fun findRepo(owner: String, name: String): Pair<RepoEntity, UserEntity>? {
+    /** Display/git-directory name of a repo's owner: username or org name. */
+    suspend fun ownerNameFor(repo: RepoEntity): String? =
+        if (repo.ownerOrgId != null) db.orgs().byId(repo.ownerOrgId)?.name
+        else db.users().byId(repo.ownerId)?.username
+
+    suspend fun findRepo(owner: String, name: String): Pair<RepoEntity, String>? {
+        val org = db.orgs().byName(owner)
+        if (org != null) {
+            val repo = db.repos().byOwnerOrgAndName(org.id, name) ?: return null
+            return repo to org.name
+        }
         val ownerUser = db.users().byUsername(owner) ?: return null
         val repo = db.repos().byOwnerAndName(ownerUser.id, name) ?: return null
-        return repo to ownerUser
+        return repo to ownerUser.username
     }
 
-    suspend fun requireRepo(owner: String, name: String): Pair<RepoEntity, UserEntity> =
+    suspend fun requireRepo(owner: String, name: String): Pair<RepoEntity, String> =
         findRepo(owner, name) ?: throw ApiException(HttpStatusCode.NotFound, "Repository not found")
 
-    fun repoDto(repo: RepoEntity, ownerUsername: String) = RepoDto(
+    suspend fun repoDto(repo: RepoEntity, ownerUsername: String, user: UserEntity? = null) = RepoDto(
         id = repo.id, ownerId = repo.ownerId, ownerUsername = ownerUsername, name = repo.name,
         description = repo.description, visibility = repo.visibility.name,
+        ownerOrgId = repo.ownerOrgId, forkOfId = repo.forkOfId, forkNetworkId = repo.forkNetworkId,
+        forkParent = repo.forkOfId?.let { parent -> db.repos().byId(parent)?.let { p -> "${ownerNameFor(p) ?: ""}/${p.name}" } },
+        starCount = db.stars().countForRepo(repo.id),
+        starred = user != null && db.stars().isStarred(user.id, repo.id),
+        watching = user != null && db.watches().isWatching(user.id, repo.id),
         defaultBranch = repo.defaultBranch, createdAt = repo.createdAt, updatedAt = repo.updatedAt,
     )
+
+    /** Best-effort activity recording: never break the caller's main flow. */
+    suspend fun recordActivity(repoId: Long, actorId: Long, kind: String, summary: String) {
+        runCatching {
+            db.activities().insert(ActivityEntity(repoId = repoId, actorId = actorId, kind = kind, summary = summary))
+        }
+    }
 
     fun userDto(user: UserEntity) = UserDto(user.id, user.username, user.role.name, user.enabled, user.createdAt)
     fun issueDto(issue: IssueEntity, authorUsername: String) = IssueDto(
@@ -69,10 +92,14 @@ class ServerServices(
         authorUsername = authorUsername, title = issue.title, body = issue.body,
         state = issue.state.name, createdAt = issue.createdAt, updatedAt = issue.updatedAt,
     )
-    fun prDto(pr: PullRequestEntity, authorUsername: String) = PullRequestDto(
+    suspend fun prDto(pr: PullRequestEntity, authorUsername: String) = PullRequestDto(
         id = pr.id, repoId = pr.repoId, number = pr.number, authorId = pr.authorId,
         authorUsername = authorUsername, title = pr.title, body = pr.body,
-        headBranch = pr.headBranch, baseBranch = pr.baseBranch, state = pr.state.name,
+        headBranch = pr.headBranch, baseBranch = pr.baseBranch,
+        headRepoId = pr.headRepoId,
+        headOwner = pr.headRepoId?.let { db.repos().byId(it)?.let { head -> ownerNameFor(head) } },
+        headRepo = pr.headRepoId?.let { db.repos().byId(it)?.name },
+        state = pr.state.name,
         mergedSha = pr.mergedSha, createdAt = pr.createdAt, updatedAt = pr.updatedAt,
     )
     fun releaseDto(r: ReleaseEntity) = ReleaseDto(r.id, r.repoId, r.tag, r.name, r.body, r.createdAt)
@@ -82,6 +109,8 @@ class ServerServices(
 class PushHandler(private val services: ServerServices) {
     suspend fun handle(repoId: Long, owner: String, repo: String, summary: String) {
         services.logBuffer.log("INFO", "Push to $owner/$repo: $summary")
+        // Git push handlers don't carry a resolved user id; record actor 0.
+        runCatching { services.recordActivity(repoId, 0L, "PUSH", "Push to $owner/$repo: $summary") }
         runCatching {
             services.db.repos().byId(repoId)?.let { services.db.repos().update(it.copy(updatedAt = System.currentTimeMillis())) }
         }
@@ -214,6 +243,26 @@ class PocketGitServer(
         routing {
             apiRoutes(services)
             repoRoutes(services)
+            orgRoutes(services)
+            get("/api/v1/activity") {
+                val user = call.requireUser(services)
+                val visibleIds = services.db.repos().all()
+                    .filter { services.auth.canView(user, it) }
+                    .map { it.id }
+                val events = if (visibleIds.isEmpty()) emptyList()
+                    else services.db.activities().forRepos(visibleIds, 100)
+                call.respond(
+                    events.map { a ->
+                        val repo = services.db.repos().byId(a.repoId)
+                        ActivityDto(
+                            id = a.id, repoId = a.repoId,
+                            repo = repo?.let { "${services.ownerNameFor(it) ?: ""}/${it.name}" } ?: "",
+                            actorUsername = if (a.actorId > 0) services.db.users().byId(a.actorId)?.username ?: "" else "",
+                            kind = a.kind, summary = a.summary, createdAt = a.createdAt,
+                        )
+                    },
+                )
+            }
             gitHttpRoutes(
                 git = services.git, auth = services.auth,
                 users = services.db.users(), repos = services.db.repos(),

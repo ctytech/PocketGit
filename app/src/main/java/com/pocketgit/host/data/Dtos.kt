@@ -10,6 +10,9 @@ import kotlinx.serialization.Serializable
 @Serializable data class RepoDto(
     val id: Long, val ownerId: Long, val ownerUsername: String, val name: String,
     val description: String, val visibility: String, val defaultBranch: String,
+    val ownerOrgId: Long? = null, val forkOfId: Long? = null, val forkNetworkId: Long? = null,
+    val forkParent: String? = null, // "owner/repo" of the immediate parent fork source
+    val starCount: Int = 0, val starred: Boolean = false, val watching: Boolean = false,
     val createdAt: Long, val updatedAt: Long,
 )
 @Serializable data class CreateRepoRequest(val name: String, val description: String = "", val visibility: String = "public", val initializeReadme: Boolean = true)
@@ -43,9 +46,13 @@ import kotlinx.serialization.Serializable
 @Serializable data class PullRequestDto(
     val id: Long, val repoId: Long, val number: Int, val authorId: Long, val authorUsername: String,
     val title: String, val body: String, val headBranch: String, val baseBranch: String,
+    val headRepoId: Long? = null, val headOwner: String? = null, val headRepo: String? = null,
     val state: String, val mergedSha: String? = null, val createdAt: Long, val updatedAt: Long,
 )
-@Serializable data class CreatePullRequestRequest(val title: String, val body: String = "", val headBranch: String, val baseBranch: String)
+@Serializable data class CreatePullRequestRequest(
+    val title: String, val body: String = "", val headBranch: String, val baseBranch: String,
+    val headOwner: String? = null, val headRepo: String? = null,
+)
 @Serializable data class UpdatePullRequestRequest(val title: String? = null, val body: String? = null, val state: String? = null)
 @Serializable data class MergeResultDto(val merged: Boolean, val sha: String)
 
@@ -88,3 +95,25 @@ import kotlinx.serialization.Serializable
 @Serializable data class PairingDto(val url: String, val token: String, val expiresAt: Long)
 @Serializable data class PeerDto(val id: Long, val label: String, val url: String, val pairedAt: Long, val lastSyncAt: Long? = null, val lastSyncOk: Boolean? = null)
 @Serializable data class LogEntryDto(val time: Long, val level: String, val message: String)
+
+@Serializable data class OrgDto(
+    val id: Long, val name: String, val description: String, val createdAt: Long,
+    val role: String? = null, // caller's org role: OWNER | MEMBER | null
+)
+@Serializable data class CreateOrgRequest(val name: String, val description: String = "")
+@Serializable data class OrgMemberDto(val userId: Long, val username: String, val role: String)
+@Serializable data class UpsertOrgMemberRequest(val role: String = "MEMBER")
+@Serializable data class TeamDto(
+    val id: Long, val orgId: Long, val name: String, val description: String, val createdAt: Long,
+)
+@Serializable data class CreateTeamRequest(val name: String, val description: String = "")
+@Serializable data class TeamMemberDto(val userId: Long, val username: String)
+@Serializable data class TeamRepoDto(val repoId: Long, val owner: String, val name: String, val access: String)
+@Serializable data class UpsertTeamRepoRequest(val access: String)
+@Serializable data class StarStatusDto(val starred: Boolean, val count: Int)
+@Serializable data class WatchStatusDto(val watching: Boolean)
+@Serializable data class ActivityDto(
+    val id: Long, val repoId: Long, val repo: String, val actorUsername: String,
+    val kind: String, val summary: String, val createdAt: Long,
+)
+@Serializable data class ForkResultDto(val fork: RepoDto)

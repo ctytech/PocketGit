@@ -16,11 +16,17 @@
 - [x] Vue 3 SPA: visitor, user, and admin views
 - [x] Unit tests (24) + emulator/HTTP/git/UI-dump verification
 
+## v1.1 — forks, stars/watch/activity, organizations/teams
+
+- [x] Forks: bare-clone fork, fork network tracking, sync upstream (fetch to `refs/remotes/upstream/*` + fast-forward non-diverged branches), cross-repo pull requests with diff and merge-commit merge
+- [x] Stars, watch subscriptions, activity feed (push / issue / PR / release / fork events for visible repos)
+- [x] Organizations / teams: org-owned repos, org members (owner/member), teams with read/write/admin repo access; effective permission = admin > org owner > team > collaborator
+- [x] QR pairing scan crash fix: async camera-provider binding, main-thread scan callback, front-camera fallback, proper executor cleanup
+- [x] SPA deep links fixed (Vite absolute base — relative base served index.html for asset requests on `/owner/repo` routes)
+
 ## Deferred (confirmed not in v1)
 
-- Forks (and therefore cross-repo pull requests)
-- Stars, watch subscriptions, activity feed
-- Organizations / teams (permissions in v1 are owner + direct collaborators)
+- Email notifications / invite emails
 - Email notifications / invite emails
 - Git LFS
 - Automatic failover / split-brain handling

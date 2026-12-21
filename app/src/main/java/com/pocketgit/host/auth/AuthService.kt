@@ -15,6 +15,9 @@ class AuthService(
     private val sshKeys: SshKeyDao,
     private val repos: RepoDao,
     private val collaborators: CollaboratorDao,
+    private val orgMembers: OrgMemberDao,
+    private val teamMembers: TeamMemberDao,
+    private val teamRepos: TeamRepoDao,
 ) {
     companion object {
         const val SESSION_TTL_MS = 30L * 24 * 60 * 60 * 1000 // 30 days
@@ -161,27 +164,55 @@ class AuthService(
 
     // ---- Permissions ----
 
+    /** The caller's org role, or null if not a member. */
+    suspend fun orgRole(orgId: Long, userId: Long): OrgRole? = orgMembers.find(orgId, userId)?.role
+
+    /** Highest access granted to the user via teams linked to this repo, or null. */
+    suspend fun teamAccessFor(userId: Long, repoId: Long): CollaboratorRole? {
+        val teamIds = teamMembers.byUser(userId).mapTo(HashSet()) { it.teamId }
+        if (teamIds.isEmpty()) return null
+        val best = teamRepos.byRepo(repoId)
+            .filter { it.teamId in teamIds }
+            .maxByOrNull { CollaboratorRole.valueOf(it.access.name).ordinal }
+        return best?.access
+    }
+
+    /**
+     * Effective access to a repo: null (no access), READ, WRITE, or ADMIN.
+     * Global admins get ADMIN everywhere. User-owned repos: owner -> ADMIN,
+     * otherwise direct collaborators. Org-owned repos: org owners -> ADMIN,
+     * otherwise the highest team access; direct collaborators still apply.
+     */
+    suspend fun repoAccess(user: UserEntity?, repo: RepoEntity): CollaboratorRole? {
+        if (user == null) return null
+        if (user.role == UserRole.ADMIN) return CollaboratorRole.ADMIN
+        val direct = collaborators.find(repo.id, user.id)?.role
+        val orgId = repo.ownerOrgId
+        if (orgId != null) {
+            if (orgRole(orgId, user.id) == OrgRole.OWNER) return CollaboratorRole.ADMIN
+            val team = teamAccessFor(user.id, repo.id)
+            return maxRole(direct, team)
+        }
+        if (user.id == repo.ownerId) return CollaboratorRole.ADMIN
+        return direct
+    }
+
+    private fun maxRole(a: CollaboratorRole?, b: CollaboratorRole?): CollaboratorRole? =
+        listOfNotNull(a, b).maxByOrNull { it.ordinal }
+
     suspend fun canView(user: UserEntity?, repo: RepoEntity): Boolean {
         if (repo.visibility == Visibility.PUBLIC) return true
-        if (user == null) return false
-        if (user.id == repo.ownerId || user.role == UserRole.ADMIN) return true
-        return collaborators.find(repo.id, user.id) != null
+        return repoAccess(user, repo) != null
     }
 
     suspend fun canWrite(user: UserEntity?, repo: RepoEntity): Boolean {
-        if (user == null) return false
-        if (user.id == repo.ownerId || user.role == UserRole.ADMIN) return true
-        val collab = collaborators.find(repo.id, user.id) ?: return false
-        return collab.role == CollaboratorRole.WRITE || collab.role == CollaboratorRole.ADMIN
+        val access = repoAccess(user, repo) ?: return false
+        return access == CollaboratorRole.WRITE || access == CollaboratorRole.ADMIN
     }
 
     suspend fun isOwnerOrAdmin(user: UserEntity?, repo: RepoEntity): Boolean =
-        user != null && (user.id == repo.ownerId || user.role == UserRole.ADMIN)
+        repoAccess(user, repo) == CollaboratorRole.ADMIN
 
-    suspend fun canManageRepo(user: UserEntity?, repo: RepoEntity): Boolean {
-        if (user == null) return false
-        if (user.id == repo.ownerId || user.role == UserRole.ADMIN) return true
-        val collab = collaborators.find(repo.id, user.id) ?: return false
-        return collab.role == CollaboratorRole.ADMIN
-    }
+    suspend fun canManageRepo(user: UserEntity?, repo: RepoEntity): Boolean =
+        repoAccess(user, repo) == CollaboratorRole.ADMIN
 }

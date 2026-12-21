@@ -126,6 +126,61 @@ class GitServiceTest {
         assertEquals("nested", String(git.readBlob(owner, repo, "main", "sub/nested.txt")!!))
     }
 
+    private fun pushCommit(owner: String, repo: String, branch: String, file: String, content: String, message: String) {
+        val bare = git.repoDir(owner, repo)
+        val work = tmp.newFolder("work-${branch}-${file.hashCode()}-${System.nanoTime()}")
+        Git.cloneRepository().setURI(bare.absolutePath).setDirectory(work).call().use { g ->
+            if (branch != "main") g.checkout().setCreateBranch(true).setName(branch).call()
+            else g.checkout().setName("main").call()
+            File(work, file).writeText(content)
+            g.add().addFilepattern(".").call()
+            g.commit().setMessage(message).setAuthor("alice", "alice@test.local").setCommitter("alice", "alice@test.local").call()
+            g.push().setPushAll().call()
+        }
+    }
+
+    @Test fun `fork copies branches and can receive independent commits`() {
+        initRepo()
+        git.commitFiles("alice", "demo", mapOf("a.txt" to "one".toByteArray()), "add a", "alice", "alice@test.local")
+        git.forkRepo("alice", "demo", "bob", "demo")
+        assertTrue(git.exists("bob", "demo"))
+        assertEquals("one", String(git.readBlob("bob", "demo", "main", "a.txt")!!))
+        git.commitFiles("bob", "demo", mapOf("b.txt" to "fork only".toByteArray()), "fork work", "bob", "bob@test.local")
+        assertEquals("fork only", String(git.readBlob("bob", "demo", "main", "b.txt")!!))
+        assertThrows(GitException::class.java) { git.readBlob("alice", "demo", "main", "b.txt")?.let { } ?: throw GitException("missing") }
+    }
+
+    @Test fun `sync fork fast-forwards a non-diverged branch`() {
+        initRepo()
+        git.forkRepo("alice", "demo", "bob", "demo")
+        git.commitFiles("alice", "demo", mapOf("upstream.txt" to "new".toByteArray()), "upstream work", "alice", "alice@test.local")
+        val synced = git.syncFork("bob", "demo", "alice", "demo")
+        assertTrue("main" in synced)
+        assertEquals("new", String(git.readBlob("bob", "demo", "main", "upstream.txt")!!))
+        assertNotNull(git.resolveCommit("bob", "demo", "refs/remotes/upstream/main"))
+    }
+
+    @Test fun `sync fork leaves diverged branches alone but fetches upstream ref`() {
+        initRepo()
+        git.forkRepo("alice", "demo", "bob", "demo")
+        git.commitFiles("bob", "demo", mapOf("fork.txt" to "mine".toByteArray()), "fork work", "bob", "bob@test.local")
+        git.commitFiles("alice", "demo", mapOf("upstream.txt" to "theirs".toByteArray()), "upstream work", "alice", "alice@test.local")
+        git.syncFork("bob", "demo", "alice", "demo")
+        assertEquals("mine", String(git.readBlob("bob", "demo", "main", "fork.txt")!!))
+        assertNotNull(git.resolveCommit("bob", "demo", "refs/remotes/upstream/main"))
+    }
+
+    @Test fun `cross-repo merge brings fork branch into upstream`() {
+        initRepo()
+        git.forkRepo("alice", "demo", "bob", "demo")
+        pushCommit("bob", "demo", "feature", "feature.txt", "from fork", "fork feature")
+        val merged = git.mergeCrossRepo("alice", "demo", "bob", "demo", "main", "feature", "alice", "alice@test.local", "Merge PR")
+        assertEquals("from fork", String(git.readBlob("alice", "demo", "main", "feature.txt")!!))
+        assertEquals(2, git.getCommit("alice", "demo", merged).parentShas.size)
+        val diffs = git.diffCrossRepo("alice", "demo", "bob", "demo", "main", "feature")
+        assertTrue(diffs.isEmpty() || diffs.all { it.path == "feature.txt" })
+    }
+
     @Test fun `commit archive rejects zip-slip entries`() {
         val (owner, repo) = initRepo()
         val zipBytes = java.io.ByteArrayOutputStream().use { out ->
