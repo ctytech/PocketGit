@@ -1,125 +1,88 @@
+<div align="center">
+
+<img src="docs/assets/pocketgit-mark.svg" width="76" height="76" alt="PocketGit" />
+
 # PocketGit
 
-A GitHub-like, self-hosted code home that runs entirely on an Android phone.
-The server, the native phone console, the glassmorphic web GUI and backup
-replication are all written for this project. JGit is the git engine; Ktor,
-Apache MINA sshd and BouncyCastle are transport/crypto libraries only.
+**A complete git home that fits in your pocket.**
 
-## What it provides
+Turn an Android phone into a private code host — repositories, code review, releases, Git LFS and phone-to-phone backups — without a cloud account.
 
-- **Phone host console (Swiss Minimalism, black & white)** — first-run setup,
-  server start/stop, live URL + QR for the web GUI, storage dashboard with
-  repo/LFS usage, backup pairing + device revocation, always-on settings,
-  accounts/invites and logs. The phone is an appliance console, not a second
-  repository editor.
-- **Web GUI (Vue 3 + TypeScript + Vite, glassmorphism)** — visitor/landing
-  page, overview dashboard, repository browser, commits, branches, issues,
-  same-repo and fork pull requests with diffs and merge, releases with asset
-  upload/download, Git LFS inventory, collaborator + webhook settings,
-  search (repos/code/commits), activity, organizations/teams, account
-  (tokens/SSH keys) and server admin.
-- **Git access** — smart HTTP (password, PAT or read-only pairing token),
-  SSH with keys or password, web zip/tar.gz upload, repository ZIP export.
-- **Git LFS 2.x** — standard batch/upload/download endpoints, SHA-256
-  content-addressed object storage, 100 MB per-object limit, replicated to
-  backup phones. Client-side Git LFS handles tracking; server-side file
-  locking is not implemented.
-- **Backup** — one primary + replicas. Each backup phone has its own
-  revocable token. Generating a pairing code adds an authorized device;
-  revoking it immediately invalidates snapshot, LFS and read-only git access
-  for that device only. Replicas sync repos + database + LFS after every
-  push and on a configurable interval. Manual promotion; primary wins.
-- **Always-on helpers for an old phone** — a foreground service declared as
-  `specialUse` (not the time-limited dataSync type), an opt-in
-  **Resume after reboot** receiver, plus host/network app settings shortcut.
-- **Everything is in app-private storage.** The old best-effort SAF folder
-  mirror was removed (see ROADMAP): it could go stale and was never restored
-  automatically. Uninstalling PocketGit or clearing its data deletes the
-  repositories; pair a backup phone or download a repo ZIP.
+[Quick start](docs/getting-started.md) · [Documentation](docs/README.md) · [Architecture](docs/architecture.md) · [HTTP API](docs/api.md) · [Testing](docs/testing.md)
 
-## Requirements
+</div>
 
-- Android 10 (API 29) or newer for the host app.
-- LAN or a VPN such as Tailscale to reach the server remotely. PocketGit is
-  not hardened for direct public-internet exposure.
-- A build machine with JDK 17, the Android SDK (API 35) and Node 22 for the
-  web build. See `TESTING.md`.
+![PocketGit workspace overview](docs/screenshots/web-overview.png)
 
-## Building
+PocketGit is built for one developer and a phone that is always nearby: an old phone on a charger in the corner, or the phone in your pocket. The phone is the server. A glassmorphic web UI is the workspace. A Swiss-minimal console on the phone keeps the machine alive.
 
-```sh
-# Web SPA (output is copied into the APK assets by Gradle)
-cd web && npm install && npm run build && cd ..
+## What it does
 
-# Android app
-./gradlew :app:assembleDebug
-./gradlew :app:testDebugUnitTest
-```
-
-Install with `adb install app/build/outputs/apk/debug/app-debug.apk`, open the
-app, complete setup (admin account → Start server), then browse to
-`http://<phone-ip>:8080/` or use the **Open web interface** button on the
-phone's Server tab.
-
-## Design direction
-
-- **Web:** dark aurora field, translucent glass panels with backdrop blur,
-  gradient accents, an app shell sidebar + top search, responsive drawer on
-  phones, reduced-motion support and accessible focus states. Performance:
-  route-level code splitting (`defineAsyncComponent` repo tabs too), marked
-  and DOMPurify load only when a Markdown view is needed, build-time gzip
-  twins served with `Content-Encoding: gzip`, and hashed assets get
-  `Cache-Control: immutable`. Initial JS is ~134 kB raw / 51 kB gzip
-  (down from 223 kB / 76 kB).
-- **Phone:** off-white paper, near-black ink, strict grid, large editorial
-  headlines, hairline rules, square corners and a single signal-red accent.
-  Four bottom sections: **Server · Storage · Backup · Settings**.
-- **Product split:** the phone is the host console (server, connectivity,
-  storage health, backup devices, always-on, accounts/invites, logs). The web
-  GUI is the repository workspace. Duplicate, unsafe or contradictory pieces
-  were removed after asking the owner: the SAF mirror, the web server settings
-  form (port/HTTPS require a phone-side restart) and phone repo create/delete
-  forms. Watch was kept but fixed: it is now clear **Follow** and an Activity
-  filter (`?scope=following`) actually shows only followed repositories.
-
-## Screenshots
-
-Captured from the API 35 emulator after the v1.2 test run (test fixtures make
-the counters look busy; the layouts are the point):
-
-- [Web overview](docs/screenshots/web-overview.png) · [repository](docs/screenshots/web-repository.png) · [server admin](docs/screenshots/web-admin.png) · [login](docs/screenshots/web-login.png)
-- [Phone Server console](docs/screenshots/phone-server.png) · [Storage](docs/screenshots/phone-storage.png) · [Backup devices](docs/screenshots/phone-backup.png) · [Settings](docs/screenshots/phone-settings.png)
-
-## Layout
-
-| Path | Contents |
+| Capability | What it gives you |
 |---|---|
-| `app/` | Android host console (Kotlin + Compose), foreground service, embedded Ktor server, JGit engine, Room database, sshd, backup sync |
-| `web/` | Vue 3 + TypeScript + Vite glassmorphism SPA (components incl. repository tabs, design system CSS) |
-| `scripts/e2e_api.py` | 105-check HTTP/git/LFS/backup end-to-end suite |
-| `README.md`, `ARCHITECTURE.md`, `API.md`, `TESTING.md`, `ROADMAP.md` | Documentation |
+| **Work with git** | Smart HTTP and SSH clone/push, branches, tags, commit history, diffs, archive upload and ZIP export. |
+| **Review and organise** | Issues, labels, comments, same-repo and fork pull requests, releases with downloadable assets, organizations and teams. |
+| **Store large files** | Git LFS 2.x batch / upload / download, SHA-256 verification, 100 MB per-object limit, included in backup sync. |
+| **Keep a second copy** | Primary → replica mirroring with revocable per-device tokens, after every push and on a timer; manual promotion; live progress in logs. |
+| **Stay alive on a shelf** | A `specialUse` foreground service, optional **Resume after reboot**, storage dashboard and a server URL QR code. |
+| **Host it privately** | All repositories, LFS objects and release assets are in the app's private storage. LAN or VPN only by design. |
 
-## Status
+## The product shape
 
-The current round (v1.2) redesigned both GUIs, added Git LFS end to end,
-replaced the single global backup token with revocable per-device tokens,
-added per-device revocation in phone and web admin, added auto-resume after
-reboot, a storage dashboard, a web server-address QR, repo ZIP export, repo
-settings/collaborators/webhooks UI and release asset upload/download UI.
-See `ROADMAP.md` for the complete list, including the features removed with
-owner approval.
+- **The phone app is the host console.** Server start/stop, the live URL + QR, storage health, backup devices, network settings, people and logs. It deliberately does not manage repositories from the phone.
+- **The web app is the workspace.** Browse code, raise issues, review and merge pull requests, publish releases, manage collaborators/webhooks, track LFS objects and configure the server.
+- **Backups are live replicas.** A paired second phone mirrors repositories, database and LFS objects. It is checkable, revocable and promotable — not a dead archive.
 
-## Testing
+## Quick start
+
+Requirements: JDK 17, Android SDK with API 35, Node 22, adb and an Android 10+ phone or emulator.
 
 ```sh
-./gradlew :app:testDebugUnitTest     # 39 tests: 38 pass, 1 env-gated skipped
-(cd web && npm run build)             # vue-tsc + Vite build (gzip twins too)
-python3 scripts/e2e_api.py            # 105 checks against a running server
+cd web && npm install && npm run build && cd ..
+./gradlew :app:assembleDebug
+adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-See `TESTING.md` for the emulator setup, the two-device QR-pairing procedure,
-real-git-lfs verification, reboot auto-start test, and browser screenshot checks.
+Open **PocketGit** on the phone:
+
+1. Create the admin account.
+2. In **Settings** confirm the HTTP port (default 8080; an emulator usually needs 18081 because 8080 is occupied), then **Save network settings**.
+3. Return to **Server** and tap **Start server**. Open the URL shown there from a laptop on the same Wi-Fi or VPN — or tap **Show QR**.
+4. Create a repository in the web UI and clone it over HTTP or SSH.
+
+The complete walkthrough, including tokens, HTTPS and Git LFS, is in [Getting started](docs/getting-started.md).
+
+## Documentation
+
+| If you want to… | Start here |
+|---|---|
+| Install PocketGit and push your first commit | [Getting started](docs/getting-started.md) |
+| Understand the phone's Server / Storage / Backup / Settings tabs | [Phone app](docs/phone-app.md) |
+| Tour the repository workspace and admin pages | [Web app](docs/web-app.md) |
+| Clone, authenticate, use branches, PATs, SSH keys or Git LFS | [Git workflows](docs/git-workflows.md) |
+| Pair a backup phone, revoke a device or recover after a loss | [Backup and restore](docs/backup-and-restore.md) |
+| Run the server reliably on an old phone | [Operations](docs/operations.md) |
+| Diagnose a connection, sync or login problem | [Troubleshooting](docs/troubleshooting.md) |
+| Read the design of the server and sync protocol | [Architecture](docs/architecture.md) |
+| Call the HTTP API or the LFS endpoint | [API reference](docs/api.md) |
+| Understand the permission and token model | [Security model](docs/security.md) |
+| Build, extend and test the project | [Development](docs/development.md) · [Testing](docs/testing.md) |
+| See what is next and what was deliberately removed | [Roadmap](docs/roadmap.md) · [Decisions](docs/decisions.md) |
+
+Every relative link and heading anchor in these pages is checked by `python3 scripts/check_docs.py`.
+
+More screenshots: [web repository](docs/screenshots/web-repository.png), [web admin](docs/screenshots/web-admin.png), [phone Server](docs/screenshots/phone-server.png), [phone Backup](docs/screenshots/phone-backup.png), [phone Storage](docs/screenshots/phone-storage.png), [phone Settings](docs/screenshots/phone-settings.png).
+
+## Project status
+
+**Current milestone: v1.2 — glass web UI, Swiss phone console, Git LFS, revocable backups.**
+
+- 39 JVM unit tests (38 pass, 1 env-gated skip) and a 105-check API/git/LFS end-to-end suite.
+- Verified on an API 35 emulator, Chrome at 1440 px and 390 px, real `git-lfs` 3.8.1, and a reboot auto-start test. Details: [Testing](docs/testing.md).
+- The data model, API and compatibility notes are in [Architecture](docs/architecture.md) and [API reference](docs/api.md). Historical and deferred items: [Roadmap](docs/roadmap.md).
+
+Contributions are welcome — start with [CONTRIBUTING.md](CONTRIBUTING.md) and [Development](docs/development.md). For security reports, read [SECURITY.md](SECURITY.md).
 
 ## License
 
-MIT — see `LICENSE`.
+MIT — see [LICENSE](LICENSE).

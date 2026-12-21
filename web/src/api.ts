@@ -1,5 +1,5 @@
 // PocketGit REST API client. Session cookie auth (credentials: include).
-// Contract: API.md
+// Contract: docs/api.md
 
 export interface User {
   id: number

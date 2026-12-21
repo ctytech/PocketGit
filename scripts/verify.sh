@@ -29,7 +29,7 @@ adb shell am force-stop com.pocketgit.host
 adb shell am start -n com.pocketgit.host/.MainActivity
 sleep 3
 # Tap "Start server" on the Server screen (admin must already be created
-# once via the setup wizard; see TESTING.md).
+# once via the setup wizard; see docs/testing.md).
 adb shell input tap 201 1158
 sleep 8
 

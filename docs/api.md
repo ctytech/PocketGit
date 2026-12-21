@@ -1,4 +1,52 @@
-# PocketGit API contract
+# HTTP API reference
+
+PocketGit provides a compact JSON API under `/api/v1` for the web GUI and
+automation, alongside git smart HTTP, Git LFS and backup endpoints outside
+that prefix. This page is the lookup reference: [Architecture](architecture.md)
+explains the moving parts and [Security model](security.md) explains the
+credential model. The route tables below are the normative contract; there is
+no separate generated OpenAPI document.
+
+**Base URL** `http://<phone-ip>:<http-port>` (or HTTPS when enabled). **API
+prefix** `/api/v1` unless a table says `/backup/v1`.
+
+## Quick start
+
+```sh
+BASE=http://127.0.0.1:8080
+curl -s "$BASE/api/v1/health"
+
+# Log in; the response sets the pocketgit_session cookie.
+curl -s -c /tmp/pg.cookie -H 'Content-Type: application/json' \
+  -d '{"username":"admin","password":"password123"}' \
+  "$BASE/api/v1/auth/login"
+
+curl -s -b /tmp/pg.cookie "$BASE/api/v1/repos"
+```
+
+Replace the sample credentials. A personal access token works for API clients:
+`-H 'Authorization: Bearer <PAT>'`.
+
+## Conventions
+
+- **Auth column.** `none` = anonymous; `session` = browser cookie or PAT;
+  `admin` = ADMIN user; `view` = can view the repo; `writer` = write access;
+  `org owner` / repo owner-admin are resolved by `AuthService.repoAccess`.
+  Mutating routes additionally require a PRIMARY: a replica answers 403
+  `"This device is a replica (read-only)"`.
+- **Payloads.** JSON request and response bodies in UTF-8 unless a route says
+  multipart. Send `Content-Type: application/json` for JSON bodies. Errors are
+  `{"error":"message"}` with an HTTP status 400/401/403/404/409/413/422/500.
+- **Timestamps** are epoch milliseconds. IDs are database integers. All
+  routes use lower-case route path except the literal top-level groups
+  shown (`/api/v1`, `/backup/v1`); owner and repo names match exactly.
+- **Lists are not paginated.** PocketGit is a personal host, so list endpoints
+  return the complete visible array. Do not treat array order as stable
+  except where documented.
+- **Unknown JSON fields are ignored** on request/snapshot decoding. New
+  response fields may be added; clients should ignore unknown fields too.
+- **Git routes are not under /api/v1.** Smart HTTP and LFS are described in
+  their own sections below; Git LFS uses `application/vnd.git-lfs+json`.
 
 Base path for REST: `/api/v1` unless noted. JSON bodies. The web UI
 authenticates with the `pocketgit_session` cookie (set on login); the same
@@ -7,11 +55,11 @@ endpoints also accept `Authorization: Bearer <PAT>`. Git HTTP
 below alongside Git LFS. Errors are `{ "error": "<message>" }` with a suitable
 HTTP status. All timestamps are epoch milliseconds.
 
-The primary's backup device tokens are accepted for read-only git
-`git-upload-pack` and for LFS download batches. A token is per authorized
-backup device: `DELETE /api/v1/admin/backup/peers/{id}` revokes that device
-immediately, for snapshot, LFS and read-only git access. Tokens do not expire
-on their own.
+**Token summary.** Browser sessions and PATs belong to users. Per-device
+backup tokens are separate: a valid token is accepted for read-only git
+`git-upload-pack`, snapshot/asset downloads and LFS download batches. It is
+never a user session, never allows push and does not expire. Revoke it with
+`DELETE /api/v1/admin/backup/peers/{id}`.
 
 ## Public site info
 
@@ -25,6 +73,10 @@ on their own.
 `role` is `PRIMARY` or `REPLICA`. The web UI uses this to show the read-only
 replica banner. `GET /backup/v1/status` returns `{"role":"PRIMARY"|"REPLICA"}`
 and requires a pairing/primary token.
+
+Other GET endpoints: any visible repository metadata, trees and blobs need
+only the appropriate view permission; private content without auth returns
+401/403.
 
 ## Auth / account
 
@@ -193,7 +245,7 @@ authenticates with the primary token the replica saved at pairing time.
 | GET | `/backup/v1/asset/{id}` | release asset bytes for a snapshot's asset id |
 | GET | `/backup/v1/lfs/{repoId}/{oid}` | Git LFS object bytes for a snapshot's `lfsObjects` entry |
 | POST | `/backup/v1/demote` | old primary accepts promotion of a replica (becomes REPLICA) |
-| GET | `/backup/v1/status` | `{"role": "PRIMARY"|"REPLICA"}` |
+| GET | `/backup/v1/status` | `{"role": "PRIMARY"\|"REPLICA"}` |
 
 The snapshot JSON now has `lfsObjects`: `[{repoId, oid, size, createdAt}]`.
 After importing a snapshot a replica downloads missing LFS files through the
@@ -244,3 +296,7 @@ The response has `transfer: "basic"` and per-object results:
   `LFS-Authenticate: Basic realm="PocketGit"`.
 - `GET /api/v1/repos/{owner}/{repo}/lfs` lists object metadata for the web
   **Large files** tab.
+
+---
+
+[← Documentation index](README.md)

@@ -1,0 +1,112 @@
+# Security model
+
+PocketGit is a self-hosted server for a **trusted LAN or a private VPN**. It is
+deliberately not hardened for direct exposure to the internet. This page
+describes what is protected, where credentials live, and what is still
+missing.
+
+## Threat model
+
+**Protected against:** other people on the same network who do not have
+credentials; accidental cross-account access inside PocketGit; lost or retired
+backup phones (revoke the device); stale browser sessions after a replica
+imports a snapshot.
+
+**Not meaningfully protected against:** an attacker with physical access to an
+unlocked phone, a compromised Android OS or a malicious app with root; a
+weak admin password; an active network attacker on an untrusted network
+(especially with plain HTTP or a trust-all HTTPS sync channel); denial of
+service / resource exhaustion; a compromised dependency.
+
+**Out of scope by design:** internet-facing deployment, certificate authority
+provisioning, SSO/OAuth, multi-factor authentication, fine-grained PAT scopes,
+rate limiting, account lockout, email verification or password reset.
+
+## Credentials at a glance
+
+| Credential | Used for | Server-side storage | Revocation |
+|---|---|---|---|
+| Password | Web login; HTTP Basic git | PBKDF2-HMAC-SHA256 + per-user salt | Disable the user (no password change/reset UI in v1.2) |
+| Browser session | Web GUI cookie `pocketgit_session` | SHA-256 hash in sessions table, 30-day TTL | Logout; snapshot import clears sessions; disabling user invalidates access |
+| Personal access token (PAT) | HTTP git password / API Bearer | Prefix shown, full token SHA-256 hashed | Delete in Account → Tokens; shown once |
+| Invite code | Registration | SHA-256 hash, single use, 7-day TTL | Delete invite; code invalid after use or expiry |
+| SSH public key | SSH git | Stored public key + fingerprint | Delete in Account → SSH keys |
+| Backup pairing token | Snapshot, LFS download, read-only git fetch | Per-device hash; raw token device-local for notifying that replica | Revoke that device in phone Backup / web Server admin — immediate |
+
+- Tokens are **not scoped**; a PAT has the same rights as its user.
+- Passwords are never stored in plaintext and password hashes are salted
+  PBKDF2. A snapshot contains those hashes — a weak password is still a risk
+  after snapshot access.
+- Pairing tokens have **no expiry**. Each device has its own, created by
+  Generate pairing code. Deleting the backup_peers row revokes it immediately.
+- Session cookies are HttpOnly and SameSite=Lax. HTTPS is optional and
+  self-signed; a cookie is not given the `Secure` flag on a plain HTTP setup.
+
+## Authorization
+
+- Global admins can do everything. Repository access is resolved from global
+  admin → owner → organization role → team access → direct collaborator
+  (highest wins). Repo roles: READ, WRITE, ADMIN. Issue creation is available
+  with view access.
+- A **replica** is read-only: REST mutations, git receive-pack, LFS upload and
+  SSH push are rejected. `/health` reports the role and the web UI shows a
+  banner.
+- Public repositories are readable anonymously (web + git). Private ones need
+  a valid user (or, for replica sync only, a backup token).
+- A backup token grants snapshot export (entire metadata), LFS object
+  downloads and `git-upload-pack` for all repositories, including private.
+  It cannot authenticate as a user, upload, or push.
+
+## Transport
+
+- Default HTTP sends credentials and content in clear text. Use HTTPS in
+  Settings (self-signed certificate) or, preferably, a private VPN (e.g.
+  Tailscale). There is no public CA integration; browsers warn.
+- The replica sync channel accepts the primary's self-signed certificate
+  (trust-all) and verifies the pairing token. In a trusted LAN/VPN the token
+  and path are the authentication; an active network attacker on an untrusted
+  network is outside the model. Use VPN or HTTPS between sites.
+- SSH uses public-key or password auth on port 2222 by default. SSH clients
+  record the host key in `known_hosts` on first connection (trust on first
+  use); compare it out-of-band if you already know the fingerprint.
+- Web hooks are outbound HTTP(S) requests from the phone; configure only URLs
+  you trust. HMAC uses the per-hook secret and `X-PocketGit-Signature`.
+
+## Data at rest and device loss
+
+- All repo, LFS, release-asset and database files are in app-private storage;
+  Android app backup is disabled (`android:allowBackup=false`). There is no
+  app-level encryption beyond the OS and device lock.
+- A paired replica stores the same user data (including password hashes). It
+  is as sensitive as the primary. Revoking it prevents future fetches but
+  cannot erase bytes already copied.
+- Uninstall/clear data deletes the only on-phone copy. A lost phone means a
+  replica or ZIP is your recovery; use a device lock and keep the OS updated.
+
+## Hardening checklist
+
+1. Use a long, unique admin password; keep it out of shell history.
+2. Prefer PATs for git/API clients; revoke tokens you no longer use.
+3. Use HTTPS or a private VPN; never forward HTTP/SSH to the internet.
+4. Review Authorized backup devices; revoke anything old or unknown. Treat a
+   pairing QR as a password.
+5. Disable accounts you no longer need; delete old invite codes.
+6. Exempt the host from battery optimisation only if you need always-on; keep
+   its OS and the app current.
+7. Make a replica, verify Last sync OK, and export ZIPs for important repos.
+8. Do not put secrets in public repositories; public means public to this host.
+
+## Known limits (v1.2)
+
+- No rate limiting, login throttling or account lockout.
+- No MFA, no PAT scopes, no password reset/change UI.
+- No CA-issued HTTPS; no certificate pinning for the sync channel.
+- Logs are an in-memory ring of 200 entries, not a durable audit log.
+- The webhook delivery history has no UI and no retry queue.
+- This list is intentionally explicit: plan your network accordingly.
+
+For reporting a vulnerability, see [SECURITY.md](../SECURITY.md).
+
+---
+
+[← Documentation index](README.md)
