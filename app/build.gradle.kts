@@ -1,3 +1,5 @@
+import org.gradle.api.artifacts.component.ModuleComponentIdentifier
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -49,6 +51,23 @@ android {
                 "META-INF/io.netty.versions.properties",
                 "META-INF/versions/9/OSGI-INF/MANIFEST.MF",
             )
+            // AGP's defaults drop the top-level LICENSE / NOTICE files that
+            // libraries ship inside their jars. Keep them, and concatenate
+            // where several jars use the same path. The complete, deduplicated
+            // notices live in the licenses.md asset (THIRD_PARTY_NOTICES.md);
+            // these are the libraries' own originals.
+            excludes -= setOf(
+                "/META-INF/LICENSE",
+                "/META-INF/LICENSE.txt",
+                "/META-INF/NOTICE",
+                "/META-INF/NOTICE.txt",
+            )
+            merges += setOf(
+                "META-INF/LICENSE",
+                "META-INF/LICENSE.txt",
+                "META-INF/NOTICE",
+                "META-INF/NOTICE.txt",
+            )
             excludes += setOf("META-INF/{AL2.0,LGPL2.1}")
         }
     }
@@ -61,8 +80,55 @@ tasks.register<Copy>("syncWebAssets") {
     into("src/main/assets/web")
     onlyIf { file("../web/dist/index.html").exists() }
 }
+
+// THIRD_PARTY_NOTICES.md (scripts/generate_notices.py) is served at
+// /licenses.md and shown from the phone console. An APK without it would
+// redistribute the bundled libraries without their license notices, so a
+// missing file fails the build instead of shipping silently.
+val noticesFile = rootProject.file("THIRD_PARTY_NOTICES.md")
+val noticesAsset = layout.projectDirectory.file("src/main/assets/licenses.md")
+tasks.register("syncNoticesAsset") {
+    description = "Copies THIRD_PARTY_NOTICES.md into the APK assets as licenses.md."
+    // Not a Copy task: with the file missing, Gradle skips a Copy task as
+    // NO-SOURCE and nothing would fail.
+    inputs.files(noticesFile)
+    outputs.file(noticesAsset)
+    doLast {
+        if (!noticesFile.isFile) {
+            throw GradleException("THIRD_PARTY_NOTICES.md is missing. Run: python3 scripts/generate_notices.py")
+        }
+        noticesAsset.asFile.parentFile.mkdirs()
+        noticesFile.copyTo(noticesAsset.asFile, overwrite = true)
+    }
+}
+
+// Input for scripts/generate_notices.py: exactly which modules a release APK
+// contains. Release is not minified, so releaseRuntimeClasspath is what ships.
+tasks.register("noticesDependencies") {
+    description = "Writes the release runtime dependency list used by scripts/generate_notices.py."
+    val runtime = configurations.getByName("releaseRuntimeClasspath")
+    inputs.files(runtime)
+    val output = layout.buildDirectory.file("reports/notices/release-runtime.json")
+    outputs.file(output)
+    doLast {
+        fun quoted(value: String) = "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+        val rows = runtime.incoming.artifacts.resolvedArtifacts.get()
+            .filter { it.file.extension in setOf("jar", "aar") }
+            .mapNotNull { artifact -> (artifact.id.componentIdentifier as? ModuleComponentIdentifier)?.let { it to artifact.file } }
+            .distinct()
+            .sortedWith(compareBy({ it.first.group }, { it.first.module }, { it.first.version }, { it.second.name }))
+            .joinToString(",\n") { (id, file) ->
+                "  {\"group\": ${quoted(id.group)}, \"name\": ${quoted(id.module)}, " +
+                    "\"version\": ${quoted(id.version)}, \"file\": ${quoted(file.absolutePath)}}"
+            }
+        output.get().asFile.apply {
+            parentFile.mkdirs()
+            writeText("[\n$rows\n]\n")
+        }
+    }
+}
 tasks.named("preBuild") {
-    dependsOn("syncWebAssets")
+    dependsOn("syncWebAssets", "syncNoticesAsset")
 }
 
 dependencies {

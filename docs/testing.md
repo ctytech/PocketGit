@@ -81,6 +81,22 @@ Expected for hashed assets: `Content-Encoding: gzip`,
 `Cache-Control: public, max-age=31536000, immutable`, `Vary: Accept-Encoding`.
 Index/SPA routes: `Cache-Control: no-cache` and `Vary: Accept-Encoding`.
 
+License notices:
+
+```sh
+python3 scripts/generate_notices.py --check
+unzip -p app/build/outputs/apk/debug/app-debug.apk assets/licenses.md | head
+curl -D - -o /dev/null http://127.0.0.1:28081/licenses.md
+```
+
+`--check` regenerates `THIRD_PARTY_NOTICES.md` from the resolved dependencies
+and fails when the committed file differs (it runs `:app:noticesDependencies`
+and needs `web/node_modules`). The APK must carry `assets/licenses.md` plus
+the libraries' own `META-INF/LICENSE*` and `META-INF/NOTICE*` files. On the
+server, `/licenses.md` answers `text/plain; charset=utf-8` with
+`Cache-Control: no-cache`, and `/licenses` renders it. Each built JS chunk
+carries a comment pointing at `/licenses`.
+
 Browser pass (Playwright-core driving local Chrome against the forwarded
 server): log in, capture `/`, `/repos`, `/admin`, repo tabs, and 390 px mobile
 with drawer; assert

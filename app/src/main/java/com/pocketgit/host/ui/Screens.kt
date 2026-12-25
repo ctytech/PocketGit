@@ -28,6 +28,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -52,9 +53,12 @@ import com.pocketgit.host.backup.QrCode
 import com.pocketgit.host.data.BackupPeerEntity
 import com.pocketgit.host.data.LogEntryDto
 import com.pocketgit.host.data.UserRole
+import com.pocketgit.host.server.LICENSES_ASSET
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private fun fmtBytes(bytes: Long): String {
     var value = bytes.toDouble()
@@ -582,6 +586,8 @@ fun SettingsScreen(viewModel: MainViewModel, nav: NavHostController) {
             SwissButton("Access & invites", { nav.navigate("access") }, Modifier.weight(1f), kind = SwissButtonKind.Outline)
             SwissButton("Server logs", { nav.navigate("logs") }, Modifier.weight(1f), kind = SwissButtonKind.Outline)
         }
+        Spacer(Modifier.height(8.dp))
+        SwissButton("Open source licenses", { nav.navigate("licenses") }, Modifier.fillMaxWidth(), kind = SwissButtonKind.Quiet)
         Spacer(Modifier.height(16.dp))
         Text("Storage root", style = MaterialTheme.typography.labelSmall, color = MutedInk)
         Text(server.workingRoot, style = MaterialTheme.typography.bodySmall, color = MutedInk)
@@ -695,3 +701,42 @@ private fun LogRow(entry: LogEntryDto) {
     }
     Rule()
 }
+
+// ---------------------------------------------------------------------------
+
+@Composable
+fun LicensesScreen(nav: NavHostController) {
+    val context = LocalContext.current
+    var text by remember { mutableStateOf<String?>(null) }
+    var failed by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        val loaded = withContext(Dispatchers.IO) {
+            runCatching { context.assets.open(LICENSES_ASSET).use { it.readBytes() }.toString(Charsets.UTF_8) }.getOrNull()
+        }
+        if (loaded == null) failed = true else text = loaded
+    }
+
+    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 24.dp)) {
+        item {
+            Spacer(Modifier.height(8.dp))
+            BackBar("Back") { nav.popBackStack() }
+            Spacer(Modifier.height(8.dp))
+            Intro("About", "Open source licenses", "PocketGit is MIT licensed. It is built with the components below, each under its own license. While the server runs, the same text is at /licenses.md.")
+            ThinRule()
+        }
+        when {
+            failed -> item { Notice("The license notices are missing from this build. See THIRD_PARTY_NOTICES.md in the PocketGit repository.", danger = true) }
+            text == null -> item { Text("Loading notices…", color = MutedInk) }
+            else -> items(licenseParagraphs(text!!)) { paragraph ->
+                SelectionContainer { Text(paragraph, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace) }
+                Spacer(Modifier.height(12.dp))
+            }
+        }
+        item { Spacer(Modifier.height(24.dp)) }
+    }
+}
+
+/** The generated Markdown as plain text for the console: code fences dropped, blank-line separated blocks. */
+private fun licenseParagraphs(text: String): List<String> =
+    text.lineSequence().filterNot { it.trim().startsWith("```") }.joinToString("\n")
+        .split(Regex("\n\\s*\n")).map { it.trim() }.filter { it.isNotEmpty() }

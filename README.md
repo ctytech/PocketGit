@@ -86,3 +86,7 @@ Contributions are welcome — start with [CONTRIBUTING.md](CONTRIBUTING.md) and 
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
+PocketGit ships with open-source components under their own licenses. They are
+listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), which the app also
+serves at `/licenses` in the web UI and shows under Settings on the phone.

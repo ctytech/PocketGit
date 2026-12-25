@@ -106,6 +106,8 @@ recovery playbook.
   and expire after 7 days. This screen is read-only on a replica.
 - **Server logs** shows the last 200 entries, newest first. Errors are shown
   in red; sync failures and server startup errors also include their message.
+- **Open source licenses** shows the third-party notices shipped with the app,
+  the text the server provides at `/licenses.md`.
 - The version, storage root and data warning sit at the bottom.
 
 ## Setup, QR scanner and access

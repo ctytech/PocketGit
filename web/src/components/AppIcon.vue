@@ -14,6 +14,10 @@ import { computed } from 'vue'
 
 const props = withDefaults(defineProps<{ name: string; size?: number }>(), { size: 18 })
 
+// Stroke icons derived from Feather Icons (https://feathericons.com), MIT
+// License, Copyright (c) 2013-2023 Cole Bemis. Some are modified or redrawn.
+// The license text is in THIRD_PARTY_NOTICES.md (Feather Icons); regenerate
+// it with scripts/generate_notices.py if that attribution changes.
 const iconPaths: Record<string, string[]> = {
   home: ['M3 11.5 12 4l9 7.5', 'M5.5 10.5V20h13v-9.5', 'M9.5 20v-6h5v6'],
   repos: ['M5 4.5A2.5 2.5 0 0 1 7.5 2H19v18H7.5A2.5 2.5 0 0 1 5 17.5z', 'M5 17.5A2.5 2.5 0 0 1 7.5 15H19', 'M9 6h6'],

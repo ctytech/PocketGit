@@ -13,7 +13,7 @@
           <transition name="page" mode="out-in"><component :is="Component" :key="route.path" /></transition>
         </router-view>
       </main>
-      <footer class="bare-foot">Private by default · Your code, held close.</footer>
+      <footer class="bare-foot">Private by default · Your code, held close. · <router-link to="/licenses">Open source licenses</router-link></footer>
     </div>
   </template>
 
@@ -115,6 +115,7 @@
       <footer class="footer">
         <span>PocketGit {{ siteInfo?.version || '0.1.0' }}</span>
         <span>Self-hosted on a phone · LAN / VPN only</span>
+        <router-link :to="{ name: 'licenses' }">Open source licenses</router-link>
       </footer>
     </div>
 

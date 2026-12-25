@@ -43,6 +43,7 @@ import androidx.navigation.NavGraph.Companion.findStartDestination
 import com.pocketgit.host.ui.AccessScreen
 import com.pocketgit.host.ui.BackupScreen
 import com.pocketgit.host.ui.Ink
+import com.pocketgit.host.ui.LicensesScreen
 import com.pocketgit.host.ui.LogsScreen
 import com.pocketgit.host.ui.MainViewModel
 import com.pocketgit.host.ui.MutedInk
@@ -156,6 +157,7 @@ private fun PocketGitNavHost(viewModel: MainViewModel) {
                 composable("backup") { BackupScreen(viewModel, nav) }
                 composable("settings") { SettingsScreen(viewModel, nav) }
                 composable("logs") { LogsScreen(viewModel, nav) }
+                composable("licenses") { LicensesScreen(nav) }
                 composable("access") { AccessScreen(viewModel, nav) }
                 composable("scan") {
                     QrScanScreen(

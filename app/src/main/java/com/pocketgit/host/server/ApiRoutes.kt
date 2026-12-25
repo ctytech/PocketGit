@@ -371,6 +371,19 @@ fun Route.apiRoutes(s: ServerServices) {
     }
 }
 
+/** APK asset holding THIRD_PARTY_NOTICES.md (copied by the syncNoticesAsset Gradle task). */
+const val LICENSES_ASSET = "licenses.md"
+
+/** Plain-text third-party notices, public like the other static assets. */
+fun Route.licensesRoute(context: Context) {
+    get("/licenses.md") {
+        val bytes = runCatching { context.assets.open(LICENSES_ASSET).use { it.readBytes() } }.getOrNull()
+            ?: return@get call.respond(HttpStatusCode.NotFound, ErrorDto("Notices missing from this build"))
+        call.response.header(HttpHeaders.CacheControl, "no-cache")
+        call.respondBytes(bytes, ContentType.Text.Plain.withCharset(Charsets.UTF_8))
+    }
+}
+
 fun Route.spaRoutes(context: Context) {
     get("/{...}") {
         // Use the raw request path, not the tailcard parameter: Ktor 3's

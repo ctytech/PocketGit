@@ -14,6 +14,7 @@ const PullDetailView = () => import('./views/PullDetailView.vue')
 const OrgsView = () => import('./views/OrgsView.vue')
 const OrgView = () => import('./views/OrgView.vue')
 const ActivityView = () => import('./views/ActivityView.vue')
+const LicensesView = () => import('./views/LicensesView.vue')
 
 export const router = createRouter({
   history: createWebHistory(),
@@ -29,6 +30,7 @@ export const router = createRouter({
     { path: '/orgs', name: 'orgs', component: OrgsView },
     { path: '/orgs/:name', name: 'org', component: OrgView, props: true },
     { path: '/activity', name: 'activity', component: ActivityView },
+    { path: '/licenses', name: 'licenses', component: LicensesView },
     { path: '/:owner/:repo', name: 'repo', component: RepoView, props: true },
     { path: '/:owner/:repo/issues/:number', name: 'issue', component: IssueDetailView, props: true },
     { path: '/:owner/:repo/pulls/:number', name: 'pull', component: PullDetailView, props: true },

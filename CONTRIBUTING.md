@@ -60,6 +60,23 @@ the body. Include the commands you ran (and their result) in the description.
 If a change adds a setting or API path, update the route table and the
 corresponding guide.
 
+## Licensing
+
+By contributing you agree that your contributions are licensed under the
+repository's MIT license. Only submit code and assets (icons, fonts, CSS,
+text) that you have the right to license this way, and say where they come
+from.
+
+- After adding, removing or upgrading a dependency, or editing the icons in
+  `web/src/components/AppIcon.vue`, run `python3 scripts/generate_notices.py`
+  and commit the regenerated `THIRD_PARTY_NOTICES.md`. It ships in the APK,
+  and the build fails when it is missing.
+- The generator stops on a license it does not know and on a curated NOTICE
+  that no longer matches the resolved version (`scripts/notices/`). Map the
+  license deliberately, and record the choice when a package offers several.
+- Do not commit third-party source or binaries. If a small copy is
+  unavoidable, keep the upstream license header and add it to the notices.
+
 ## Security
 
 Do not open a public issue with a suspected vulnerability. Follow

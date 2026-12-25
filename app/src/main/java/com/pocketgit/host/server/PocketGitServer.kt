@@ -332,6 +332,7 @@ class PocketGitServer(
                 settings = services.db.settings(),
                 onPush = { repoId, owner, repo, summary -> onPush(repoId, owner, repo, summary) },
             )
+            licensesRoute(services.context)
             spaRoutes(services.context)
         }
     }

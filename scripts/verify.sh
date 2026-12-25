@@ -3,12 +3,13 @@
 #   1. unit tests+lint   ./gradlew :app:testDebugUnitTest :app:lintDebug
 #   2. web build         (cd web && npm ci && npm run build)
 #   3. APK build         ./gradlew :app:assembleDebug
-#   4. emulator install + setup wizard (admin + start server) via adb input
-#   5. HTTP API smoke    via `adb forward` + curl
-#   6. git clone/push    via `adb forward` + real git
-#   7. GUI structure     via `adb shell uiautomator dump`
+#   4. license notices   THIRD_PARTY_NOTICES.md current and shipped in the APK
+#   5. emulator install + setup wizard (admin + start server) via adb input
+#   6. HTTP API smoke    via `adb forward` + curl
+#   7. git clone/push    via `adb forward` + real git
+#   8. GUI structure     via `adb shell uiautomator dump`
 #
-# Steps 4-7 assume an emulator is already booted (e.g. Pixel_9_API_35)
+# Steps 5-8 assume an emulator is already booted (e.g. Pixel_9_API_35)
 # and the HTTP port has been set to 18081 in the phone GUI (port 8080 is
 # held by an emulator-side listener). Edit the constants below to match.
 set -e
@@ -20,11 +21,19 @@ SSH_PORT="${SSH_PORT:-2222}"
 HOST_SSH="${HOST_SSH:-2223}"
 ADMIN_USER="${ADMIN_USER:-admin}"
 ADMIN_PASS="${ADMIN_PASS:-password123}"
+APK="app/build/outputs/apk/debug/app-debug.apk"
 
 ./gradlew :app:testDebugUnitTest :app:assembleDebug :app:lintDebug
 (cd web && npm ci && npm run build)
 
-adb install -r app/build/outputs/apk/debug/app-debug.apk
+# License notices: the generated file must match the resolved dependencies
+# (needs web/node_modules from the step above), and the APK must ship it
+# together with the LICENSE/NOTICE files that AGP drops by default.
+python3 scripts/generate_notices.py --check
+unzip -p "$APK" assets/licenses.md | grep -q "Apache License"
+unzip -l "$APK" | grep -q "META-INF/NOTICE.txt"
+
+adb install -r "$APK"
 adb shell am force-stop com.pocketgit.host
 adb shell am start -n com.pocketgit.host/.MainActivity
 sleep 3

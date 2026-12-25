@@ -86,6 +86,8 @@ button, input, select, textarea { font: inherit; }
   display: flex; justify-content: space-between; gap: 1rem; flex-wrap: wrap;
   color: var(--faint); font-size: 0.76rem; border-top: 1px solid var(--line); padding: 18px 4px 0;
 }
+.footer a { color: var(--faint); }
+.footer a:hover { color: var(--text); }
 
 /* ---------- Brand & sidebar ---------- */
 .brand { display: flex; align-items: center; gap: 0.75rem; color: var(--text); padding: 4px 8px 16px; }
@@ -410,6 +412,13 @@ pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: .75r
 
 /* ---------- View-specific patterns ---------- */
 .toolbar { justify-content: space-between; align-items: center; margin-bottom: 16px; }
+.licenses-card { padding: 24px 28px; }
+.licenses-card .markdown-body { font-size: .86rem; }
+.licenses-card .markdown-body table { display: block; max-width: 100%; overflow-x: auto; }
+/* .markdown-body's overflow-wrap: anywhere makes a column's minimum width one character. */
+.licenses-card .markdown-body th, .licenses-card .markdown-body td { overflow-wrap: normal; }
+.licenses-card .markdown-body th:first-child, .licenses-card .markdown-body td:first-child,
+.licenses-card .markdown-body th:last-child, .licenses-card .markdown-body td:last-child { white-space: nowrap; }
 .search-inline { display: flex; align-items: center; gap: 8px; border: 1px solid var(--line); border-radius: 999px; background: rgba(255,255,255,.04); padding: 0 12px; min-width: 230px; }
 .search-inline svg { color: var(--faint); flex: 0 0 auto; }
 .search-inline input { border: 0; background: transparent; padding: 8px 0; width: 220px; font-size: .8rem; box-shadow: none; }

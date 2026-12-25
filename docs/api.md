@@ -47,6 +47,9 @@ Replace the sample credentials. A personal access token works for API clients:
   response fields may be added; clients should ignore unknown fields too.
 - **Git routes are not under /api/v1.** Smart HTTP and LFS are described in
   their own sections below; Git LFS uses `application/vnd.git-lfs+json`.
+- **The web UI and the license notices are static and public.** The SPA, its
+  assets and `/licenses.md` (`text/plain; charset=utf-8`, the third-party
+  notices) need no token.
 
 Base path for REST: `/api/v1` unless noted. JSON bodies. The web UI
 authenticates with the `pocketgit_session` cookie (set on login); the same

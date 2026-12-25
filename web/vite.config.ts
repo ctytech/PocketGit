@@ -1,4 +1,4 @@
-import { defineConfig } from 'vite'
+import { defineConfig, type Plugin } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import { gzipSync } from 'node:zlib'
 import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
@@ -30,19 +30,47 @@ function precompressAssets() {
   }
 }
 
+// The license header at the top of a package's source file, as a /*! */
+// comment, which minifiers keep.
+function licenseHeader(file: string): string {
+  const source = readFileSync(resolve(process.cwd(), 'node_modules', file), 'utf8')
+  const header = source.match(/^\s*\/\*\*[\s\S]*?\*\//)?.[0]
+  if (!header) throw new Error(`No license header at the top of ${file}`)
+  return header.replace(/^\/\*\*/, '/*!')
+}
+
+// Rollup drops ordinary comments when it renders a chunk. That removes the
+// license header of a library whose header is not a legal-comment marker
+// (marked). Put the header back at the top of the chunk that carries the code.
+function preserveLicenseHeaders(): Plugin {
+  const headers: Array<[RegExp, string]> = [
+    [/node_modules[\\/]marked[\\/]/, licenseHeader('marked/lib/marked.esm.js')],
+  ]
+  return {
+    name: 'pocketgit-license-headers',
+    apply: 'build' as const,
+    renderChunk(code, chunk) {
+      const header = headers.find(([pattern]) => Object.keys(chunk.modules).some((id) => pattern.test(id)))?.[1]
+      return header ? { code: header + '\n' + code, map: null } : null
+    },
+  }
+}
+
 // Built into web/dist, then copied into app/src/main/assets/web by Gradle
 // (syncWebAssets). Absolute base: with a relative base, deep links such
 // as /owner/repo would request ./assets/... relative to the route and
 // the SPA handler would fall back to index.html for the JS bundle, so
 // the app never mounts. The server always serves the SPA at the root.
 export default defineConfig({
-  plugins: [vue(), precompressAssets()],
+  plugins: [vue(), precompressAssets(), preserveLicenseHeaders()],
   base: '/',
   build: {
     outDir: 'dist',
     emptyOutDir: true,
     rollupOptions: {
       output: {
+        // A chunk handed to someone on its own still points at the full notices.
+        banner: '/*! PocketGit third-party notices: /licenses */',
         manualChunks: { 'vue-vendor': ['vue', 'vue-router'] },
       },
     },
@@ -51,6 +79,7 @@ export default defineConfig({
     proxy: {
       '/api': 'http://127.0.0.1:8080',
       '/backup': 'http://127.0.0.1:8080',
+      '/licenses.md': 'http://127.0.0.1:8080',
       '/**/*.git': 'http://127.0.0.1:8080',
     },
   },

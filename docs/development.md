@@ -41,6 +41,8 @@ web/src/
   components/              icons, markdown, diff, empty state, page header
   format.ts, site.ts ...   helpers + global site health state
 
+scripts/generate_notices.py  THIRD_PARTY_NOTICES.md from the resolved dependencies
+scripts/notices/         upstream NOTICE/license files the artifacts do not ship
 scripts/e2e_api.py         105-check API/git/LFS/backup suite
 docs/                      this documentation
 ```
@@ -61,12 +63,15 @@ cd web && npm install && npm run build && cd ..
 ./gradlew :app:testDebugUnitTest
 ```
 
-- `preBuild` depends on `syncWebAssets`; a web edit is not in the APK until
-  `npm run build` runs again. The build also generates `dist/precompressed`
+- `preBuild` depends on `syncWebAssets` and `syncNoticesAsset`; a web edit is
+  not in the APK until `npm run build` runs again, and the APK gets
+  `THIRD_PARTY_NOTICES.md` as `assets/licenses.md` (the build fails when the
+  file is missing). The build also generates `dist/precompressed`
   gzip twins (named `.gzbin` because Android aapt strips .gz suffixes).
   Keep that directory out of manual edits.
 - For SPA development, `npm run dev` serves Vite and proxies `/api`,
-  `/backup` and git URLs to localhost:8080. Forward a phone port to host 8080:
+  `/backup`, `/licenses.md` and git URLs to localhost:8080. Forward a phone
+  port to host 8080:
   `adb forward tcp:8080 tcp:18081` (or configure the proxy target).
 - The Gradle Android modules and the unit tests run on the JVM. Only an
   emulator/device is needed for the app and API E2E flow.
@@ -103,6 +108,22 @@ sync, JGit, crypto or any other Java API surface; keep it at 0 errors.
 5. Check the replica read-only rule: writes call `requirePrimary`; new read
    paths need a view check.
 
+### New or upgraded dependency
+
+1. Run `python3 scripts/generate_notices.py` and commit the regenerated
+   `THIRD_PARTY_NOTICES.md`. The script reads the licenses from the Gradle
+   cache and from the artifacts themselves, so it needs one Gradle resolution
+   and `npm ci` in `web/`. It stops on a license it cannot map and on a
+   curated NOTICE in `scripts/notices/` that no longer matches the resolved
+   version; refresh the file and its entry in the script.
+2. Keep `WEB_RUNTIME` in the script in step with what `web/dist` really
+   bundles. It lists runtime packages, not build tools.
+3. Record the choice when a package offers several licenses (`CHOSEN`,
+   `WEB_RUNTIME`), and add the license of code a component embeds without
+   shipping its text (`EMBEDDED`).
+4. `scripts/verify.sh` runs `generate_notices.py --check` and looks for the
+   notices in the APK.
+
 ### Schema change
 
 - Bump the Room database version, add a migration, and include new tables in
@@ -125,7 +146,7 @@ token read-only, replica rejection and revoked-token rejection.
 - **Web:** use the tokens and classes in `web/src/style.css`. The shell lives
   in App.vue; new routes use lazy imports. Buttons are `.btn` variants; cards
   use the glass design. Destructive actions need confirmation. Don't add
-  emoji icons (AppIcon is a small SVG set). Keep `vue-tsc --noEmit` clean.
+  emoji icons (AppIcon is a small SVG set derived from Feather Icons). Keep `vue-tsc --noEmit` clean.
 - **Phone:** use `Theme.kt` primitives (SwissButton, SwissField, SectionTitle,
   PageTitle, Notice, Rule); four tabs only; large editorial type, hairlines,
   square corners. No generic Material purple. All user text is English.

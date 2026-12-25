@@ -22,6 +22,9 @@ becomes a drawer.
   are placed in the URL so results are linkable.
 - **Activity** has All activity and Following. Following is the real filter
   behind the repository's **Follow** button.
+- **Open source licenses** (the footer link) lists every third-party component
+  in the app with its license. The same text is served as plain text at
+  `/licenses.md`.
 
 ## Repository page
 

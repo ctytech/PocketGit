@@ -20,8 +20,10 @@ out/
 *.log
 .DS_Store
 
-# Generated web assets copied into the APK (built from web/)
+# Generated assets copied into the APK: the web build (from web/) and the
+# license notices (from THIRD_PARTY_NOTICES.md)
 app/src/main/assets/web/
+app/src/main/assets/licenses.md
 
 # Web
 web/node_modules/
