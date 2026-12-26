@@ -342,7 +342,8 @@ protection) and the replica mirror against them (full, unchanged and
 incremental syncs). Earlier rounds also ran the 105-check
 `scripts/e2e_api.py` suite against an API 35 emulator, Chrome
 desktop/mobile screenshots, uiautomator phone checks, real git-lfs 3.8.1 and a
-reboot auto-start check. See [Testing](testing.md) for the reproducible matrix
+reboot auto-start check; those have not been repeated on the code from the
+unreleased audit. See [Testing](testing.md) for the reproducible matrix
 and the exact commands.
 
 ---

@@ -6,22 +6,27 @@ phone-console checks done with uiautomator and screenshots. The goal is
 evidence for the behaviour described in the other guides, not just a passing
 command.
 
-## Current baseline (v1.2)
+## Current baseline
 
-| Layer | Command / method | Latest result |
-|---|---|---|
-| JVM unit tests | `./gradlew :app:testDebugUnitTest` | **96 tests: 95 pass, 1 skipped** (env-gated) |
-| Android lint (minSdk 29) | `./gradlew :app:lintDebug` | **0 errors, 29 warnings** |
-| Android 10 sync | API 29 emulator, QR pairing → HTTPS replica sync | **success** |
-| Web type-check + build | `cd web && npm run build` | **pass**; initial JS ~134 kB raw / 51 kB gzip |
-| API/git E2E | `POCKETGIT_BASE=http://127.0.0.1:28081 python3 scripts/e2e_api.py` | **105 / 105 passed** |
-| Browser | Chrome via temporary Playwright-core; 1440×1000 and 390×844 | layouts, tabs, admin, drawer; no overflow |
-| Phone console | uiautomator + screenshots on API 35 emulator | Server, Storage, Backup, Settings, Access; revoke dialog |
-| Reboot auto-start | toggle Resume → `adb reboot` → health check | server returned 200 without opening the app |
-| Real Git LFS | git-lfs 3.8.1, track/push/clone/smudge | 262,144-byte object identical after round trip |
+The JVM tests, Android lint and the web build were re-run on the code audit
+that is unreleased on `main`. The other rows are results of the v1.2 pass on
+the previous build: they have not been repeated on the audited code and should
+be before a release.
+
+| Layer | Command / method | Result | Last verified |
+|---|---|---|---|
+| JVM unit tests | `./gradlew :app:testDebugUnitTest` | **96 tests: 95 pass, 1 skipped** (env-gated) | code audit |
+| Android lint (minSdk 29) | `./gradlew :app:lintDebug` | **0 errors, 27 warnings** | code audit |
+| Web type-check + build | `cd web && npm run build` | **pass**; initial JS ~135 kB raw / 51 kB gzip | code audit |
+| Android 10 sync | API 29 emulator, QR pairing → HTTPS replica sync | **success** | v1.2 pass |
+| API/git E2E | `POCKETGIT_BASE=http://127.0.0.1:28081 python3 scripts/e2e_api.py` | **105 / 105 passed** | v1.2 pass |
+| Browser | Chrome via temporary Playwright-core; 1440×1000 and 390×844 | layouts, tabs, admin, drawer; no overflow | v1.2 pass |
+| Phone console | uiautomator + screenshots on API 35 emulator | Server, Storage, Backup, Settings, Access; revoke dialog | v1.2 pass |
+| Reboot auto-start | toggle Resume → `adb reboot` → health check | server returned 200 without opening the app | v1.2 pass |
+| Real Git LFS | git-lfs 3.8.1, track/push/clone/smudge | 262,144-byte object identical after round trip | v1.2 pass |
 
 There is no hosted CI configuration in this repository yet; these are local
-commands and suitable as a CI job matrix. Screenshots from the baseline live
+commands and suitable as a CI job matrix. Screenshots from the v1.2 pass live
 in [`screenshots/`](screenshots/).
 
 Run `./gradlew :app:lintDebug` after touching sync, JGit, crypto or any other
@@ -272,6 +277,14 @@ and deprioritises rmnet/ccmni/p2p.
 
 ## 8. What the baseline does not cover
 
+- **The code audit has not been through the emulator layers.** Its E2E run
+  (section 3), the two-emulator HTTPS sync (section 6, now with certificate
+  pinning and the role changing only after a successful first sync), the
+  browser pass (section 2), the phone-console and reboot checks (section 4),
+  the git-lfs round trip (section 5) and the SSH checks (section 7) are still
+  the v1.2 results. Its API-route changes (`RepoRoutes`, `OrgRoutes`,
+  `LfsRoutes`) need Room/Android and have no JVM tests: they compile and lint,
+  nothing more.
 - No device-camera QR scan was run (unit tests cover payload round-trip; the
   two-emulator procedure used URL+token/the encoded payload).
 - No full two-emulator sync was repeated during the v1.2 pass; the

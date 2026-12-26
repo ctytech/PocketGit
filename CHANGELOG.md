@@ -7,8 +7,12 @@ the guides identify the feature set.
 ## Unreleased — code audit: correctness, efficiency, robustness
 
 A full audit of the server, transport, sync, routes, phone console and web UI.
-Everything below is covered by JVM tests (96, up from 40), including a new
-integration test that runs real `git` against the embedded server.
+The JVM suite grew from 40 to 96 tests, including a new integration test that
+runs real `git` against the embedded server. It does not reach everything: the
+API routes and the phone console's pairing flow need Room/Android, and the
+HTTPS, SSH and end-to-end replica-sync changes need a device or the emulator.
+Those were built and linted but not exercised — see *Verification* at the end
+of this section.
 
 ### Upgrade notes
 
@@ -96,6 +100,17 @@ integration test that runs real `git` against the embedded server.
   routes, real `git` CLI clone/push, TLS proxy round trip, trust manager,
   certificate generator, bounded uploads, asset cache.
 
+### Verification
+
+- 96 JVM unit tests: 95 pass, 1 env-gated skip. Every code commit builds and
+  passes them on its own; the debug build, Android lint (0 errors) and the
+  web build pass.
+- **Not repeated on this code:** the 105-check `scripts/e2e_api.py` suite, the
+  Android 10 QR-pairing HTTPS sync, the browser and phone-console checks, the
+  reboot auto-start test and the real git-lfs round trip. The v1.2 results
+  below describe the previous build. Run them before a release.
+
+## v1.2 — Interface, LFS and revocable backups (current)
 
 ### Added
 

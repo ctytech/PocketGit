@@ -63,7 +63,7 @@ adb logcat -s PocketGit AndroidRuntime
 | Last sync failed after enabling HTTPS | Replica must reach https URL | Ensure HTTPS server is running; re-generate pairing code for new https URL; check logs |
 | Sync says the primary's HTTPS certificate changed | The primary regenerated its certificate (server name, expiry, reinstall); the replica refuses to send its token to a stranger | Generate a new pairing code on the primary and scan it |
 | Pairing failed, phone stayed primary | Expected: the role changes only after a successful first sync | Check URL and token in the error text; the primary must be running and reachable |
-| Browser rejects the self-signed certificate without a "proceed" link | Old build issued a certificate without subjectAltName | Update; the certificate is reissued at next start (replicas must then re-pair) |
+| Browser rejects the self-signed certificate without a "proceed" link | Old build issued a certificate without subjectAltName | Update; the certificate is reissued at next start. Browsers and git clients that trusted the old one must trust the new one; existing replicas are unaffected (they had nothing pinned) |
 | Push of a very large repository fails with 413 | A single push is limited to 1 GiB | Use Git LFS for large files or push in smaller batches |
 | Deleting the default branch is rejected | By design, over HTTP and SSH | Point HEAD at another branch first (create it if needed) |
 | Legacy phone lost and you had two old pairs | Pre-v1.2 peers shared one global token | Revoke the legacy rows on the primary and create fresh per-device codes |

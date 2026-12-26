@@ -20,10 +20,19 @@ recorded in [Decisions](decisions.md).
   collaborator + webhook UI, issue/PR close/reopen, Following filter.
 - Documentation restructured around tasks and a reference layer.
 
-The verification baseline is 96 JVM tests (95 pass, 1 env-gated skip),
+The v1.2 verification baseline is 40 JVM tests (39 pass, 1 env-gated skip),
 105 E2E checks, clean Android lint for minSdk 29, an API 29 QR-pairing HTTPS
 sync, Chrome desktop/mobile checks, uiautomator phone checks, a real git-lfs
 3.8.1 round trip and a reboot auto-start check. See [Testing](testing.md).
+
+## Unreleased — code audit
+
+A full audit of the server, transport, sync, routes, phone console and web UI
+is merged on `main`; the [changelog](../CHANGELOG.md) lists every change. It
+fixed a replica sync that could corrupt the mirror, made sync incremental,
+bounded the memory git traffic uses and grew the JVM suite to 96 tests. The
+E2E suite and the emulator, browser, phone and reboot checks have not been
+repeated on this code — repeat them before the next release.
 
 ## Earlier milestones
 
@@ -43,8 +52,6 @@ Listed roughly by value for one developer. None are promised for a date.
   emulator (or a JVM server harness).
 - **Backup visibility** — a per-repo sync summary and retry for a single faulty
   asset/LFS object, and choice of how many snapshots to retain.
-- **Incremental repo sync** — send only missing objects instead of fresh
-  upload-pack every time; useful for larger history.
 - **LFS and repository quotas** — show growth over time; policy thresholds
   before the phone fills up.
 - **More automation** — webhook retry queue and delivery inspection UI; a
