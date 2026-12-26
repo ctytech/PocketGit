@@ -339,6 +339,7 @@ pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: .75r
 .diff-line.hunk { color: #93c5fd; background: rgba(59, 130, 246, .08); }
 .diff-line.meta { color: var(--faint); font-weight: 600; }
 .diff-line.context { color: var(--text-2); }
+.diff-note { margin: 0; padding: 8px 14px; font-size: .74rem; color: #ffe8ad; background: rgba(252, 211, 77, .06); border-bottom: 1px solid rgba(252, 211, 77, .2); }
 .diff-file summary { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; cursor: pointer; padding: 10px 2px; font-size: .8rem; color: var(--text-2); }
 .diff-file summary strong { color: var(--text); }
 

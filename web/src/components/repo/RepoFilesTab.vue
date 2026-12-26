@@ -64,7 +64,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { api, type FileEntry, type Repo } from '../../api'
+import { ApiError, api, type FileEntry, type Repo } from '../../api'
 import { decodeBase64Utf8, formatBytes } from '../../format'
 import { toast, toastError } from '../../toast'
 import AppIcon from '../AppIcon.vue'
@@ -132,7 +132,10 @@ async function viewBlob(entry: FileEntry) {
     const blob = await api.blob(props.owner, props.repoName, refName.value, entry.path)
     const text = decodeBase64Utf8(blob.contentBase64)
     selected.value = { path: entry.path, text, size: blob.size, binary: text.includes('\u0000') }
-  } catch (e) { toastError(e, 'Could not read the file') }
+  } catch (e) {
+    // The server refuses to hand out files past its preview limit; say so instead of "could not read".
+    toastError(e, e instanceof ApiError && e.status === 413 ? 'This file is too large to preview' : 'Could not read the file')
+  }
 }
 
 async function onUpload(event: Event) {

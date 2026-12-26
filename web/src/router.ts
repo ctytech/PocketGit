@@ -15,6 +15,7 @@ const OrgsView = () => import('./views/OrgsView.vue')
 const OrgView = () => import('./views/OrgView.vue')
 const ActivityView = () => import('./views/ActivityView.vue')
 const LicensesView = () => import('./views/LicensesView.vue')
+const NotFoundView = () => import('./views/NotFoundView.vue')
 
 export const router = createRouter({
   history: createWebHistory(),
@@ -34,6 +35,8 @@ export const router = createRouter({
     { path: '/:owner/:repo', name: 'repo', component: RepoView, props: true },
     { path: '/:owner/:repo/issues/:number', name: 'issue', component: IssueDetailView, props: true },
     { path: '/:owner/:repo/pulls/:number', name: 'pull', component: PullDetailView, props: true },
+    // Deeper unknown paths used to render a blank page: nothing matched.
+    { path: '/:pathMatch(.*)*', name: 'not-found', component: NotFoundView },
   ],
   scrollBehavior(to, from, savedPosition) {
     return savedPosition || { top: 0 }

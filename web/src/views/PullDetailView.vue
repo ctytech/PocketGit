@@ -23,7 +23,7 @@
       <div class="stack">
         <details v-for="(file, index) in diffFiles" :key="file.path" class="card diff-file" :open="index === 0">
           <summary><strong>{{ file.path }}</strong><span class="badge">{{ file.changeType.toLowerCase() }}</span></summary>
-          <DiffView :patch="file.patch" />
+          <DiffView :patch="file.patch" :truncated="file.truncated" />
         </details>
         <p v-if="diffFiles.length === 0" class="small-text muted">No differences between the branches.</p>
       </div>
@@ -61,7 +61,7 @@
 
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
-import { api, type Comment, type PullRequest } from '../api'
+import { api, type Comment, type DiffFile, type PullRequest } from '../api'
 import { formatDate, timeAgo } from '../format'
 import { isReplica } from '../site'
 import { toastError } from '../toast'
@@ -72,7 +72,7 @@ import MarkdownView from '../components/MarkdownView.vue'
 const props = defineProps<{ owner: string; repo: string; number: string }>()
 const pr = ref<PullRequest | null>(null)
 const comments = ref<Comment[]>([])
-const diffFiles = ref<Array<{ path: string; oldPath: string | null; newPath: string | null; changeType: string; patch: string }>>([])
+const diffFiles = ref<DiffFile[]>([])
 const newBody = ref('')
 const error = ref('')
 const merging = ref(false)

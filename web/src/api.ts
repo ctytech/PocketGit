@@ -74,19 +74,44 @@ export interface HealthInfo {
 export interface TokenInfo { id: number; name: string; prefix: string; createdAt: number; lastUsedAt: number | null }
 export interface SshKeyInfo { id: number; title: string; publicKey: string; fingerprint: string; createdAt: number }
 export interface BackupPeer { id: number; label: string; url: string; pairedAt: number; lastSyncAt: number | null; lastSyncOk: boolean | null }
-export interface PairingInfo { url: string; token: string }
+/** `cert` is the SHA-256 of the primary's HTTPS certificate, which replicas pin. Null over HTTP. */
+export interface PairingInfo { url: string; token: string; cert?: string | null }
 export interface InviteInfo { id: number; createdBy: number; createdAt: number; expiresAt: number; usedBy: number | null }
+
+/** One file of a diff. `truncated`: the server cut the patch at its size limit. */
+export interface DiffFile {
+  path: string; oldPath: string | null; newPath: string | null; changeType: string; patch: string; truncated?: boolean
+}
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) { super(message) }
 }
 
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const headers = new Headers(init.headers)
-  if (init.body && !(init.body instanceof FormData) && !headers.has('Content-Type')) {
+// A phone server can sleep or lose Wi-Fi; without a limit a request leaves the UI waiting for good.
+const DEFAULT_TIMEOUT_MS = 30_000
+const UPLOAD_TIMEOUT_MS = 10 * 60_000
+
+type RequestInitWithTimeout = RequestInit & { timeoutMs?: number }
+
+async function request<T>(path: string, init: RequestInitWithTimeout = {}): Promise<T> {
+  const { timeoutMs = DEFAULT_TIMEOUT_MS, ...rest } = init
+  const headers = new Headers(rest.headers)
+  if (rest.body && !(rest.body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json')
   }
-  const res = await fetch(`/api/v1${path}`, { credentials: 'include', ...init, headers })
+  const controller = new AbortController()
+  const timer = timeoutMs > 0 ? setTimeout(() => controller.abort(), timeoutMs) : null
+  let res: Response
+  try {
+    res = await fetch(`/api/v1${path}`, { credentials: 'include', ...rest, headers, signal: rest.signal ?? controller.signal })
+  } catch (e) {
+    if (controller.signal.aborted) {
+      throw new ApiError(0, 'The server did not answer in time. It may be asleep, offline, or on another network.')
+    }
+    throw e
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
   if (res.status === 204) return undefined as T
   const text = await res.text()
   let body: unknown = undefined
@@ -129,9 +154,7 @@ export const api = {
     request<Commit[]>(`/repos/${owner}/${repo}/commits?ref=${encodeURIComponent(ref)}${path ? `&path=${encodeURIComponent(path)}` : ''}`),
   commit: (owner: string, repo: string, sha: string) => request<Commit>(`/repos/${owner}/${repo}/commits/${sha}`),
   diff: (owner: string, repo: string, from: string, to: string) =>
-    request<Array<{ path: string; oldPath: string | null; newPath: string | null; changeType: string; patch: string }>>(
-      `/repos/${owner}/${repo}/diff?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`,
-    ),
+    request<DiffFile[]>(`/repos/${owner}/${repo}/diff?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`),
   branches: (owner: string, repo: string) => request<Array<{ name: string; sha: string }>>(`/repos/${owner}/${repo}/branches`),
   tags: (owner: string, repo: string) => request<Array<{ name: string; sha: string }>>(`/repos/${owner}/${repo}/tags`),
   createTag: (owner: string, repo: string, name: string, ref: string) =>
@@ -164,9 +187,7 @@ export const api = {
   mergePull: (owner: string, repo: string, number: number) =>
     request<{ merged: boolean; sha: string }>(`/repos/${owner}/${repo}/pulls/${number}/merge`, { method: 'POST', body: '{}' }),
   pullDiff: (owner: string, repo: string, number: number) =>
-    request<Array<{ path: string; oldPath: string | null; newPath: string | null; changeType: string; patch: string }>>(
-      `/repos/${owner}/${repo}/pulls/${number}/diff`,
-    ),
+    request<DiffFile[]>(`/repos/${owner}/${repo}/pulls/${number}/diff`),
   forkRepo: (owner: string, repo: string) => request<{ fork: Repo }>(`/repos/${owner}/${repo}/fork`, { method: 'POST', body: '{}' }),
   syncFork: (owner: string, repo: string) =>
     request<{ syncedBranches: string[] }>(`/repos/${owner}/${repo}/sync`, { method: 'POST', body: '{}' }),
@@ -221,15 +242,13 @@ export const api = {
     request<Release>(`/repos/${owner}/${repo}/releases`, { method: 'POST', body: JSON.stringify(body) }),
   releaseDetail: (owner: string, repo: string, tag: string) =>
     request<{ release: Release; assets: ReleaseAsset[] }>(`/repos/${owner}/${repo}/releases/${encodeURIComponent(tag)}`),
-  uploadReleaseAsset: async (owner: string, repo: string, tag: string, file: File) => {
+  // Uploads go through request() too, so a size limit or a lost connection surfaces as an ApiError with the server's reason.
+  uploadReleaseAsset: (owner: string, repo: string, tag: string, file: File) => {
     const form = new FormData()
     form.append('file', file)
-    const res = await fetch(`/api/v1/repos/${owner}/${repo}/releases/${encodeURIComponent(tag)}/assets`, {
-      method: 'POST', credentials: 'include', body: form,
+    return request<ReleaseAsset>(`/repos/${owner}/${repo}/releases/${encodeURIComponent(tag)}/assets`, {
+      method: 'POST', body: form, timeoutMs: UPLOAD_TIMEOUT_MS,
     })
-    const body = await res.json().catch(() => ({}))
-    if (!res.ok) throw new ApiError(res.status, body?.error || `HTTP ${res.status}`)
-    return body as ReleaseAsset
   },
   releaseAssetUrl: (owner: string, repo: string, tag: string, assetId: number) =>
     `/api/v1/repos/${owner}/${repo}/releases/${encodeURIComponent(tag)}/assets/${assetId}/download`,
@@ -241,12 +260,10 @@ export const api = {
       commits: Commit[]
     }>(`/search?q=${encodeURIComponent(q)}&type=${type}`),
 
-  uploadZip: async (owner: string, repo: string, file: File) => {
+  uploadZip: (owner: string, repo: string, file: File) => {
     const form = new FormData()
     form.append('file', file)
-    const res = await fetch(`/api/v1/repos/${owner}/${repo}/upload`, { method: 'POST', credentials: 'include', body: form })
-    if (!res.ok) throw new ApiError(res.status, (await res.json().catch(() => ({})))?.error || `HTTP ${res.status}`)
-    return res.json() as Promise<{ sha: string }>
+    return request<{ sha: string }>(`/repos/${owner}/${repo}/upload`, { method: 'POST', body: form, timeoutMs: UPLOAD_TIMEOUT_MS })
   },
 
   listTokens: () => request<TokenInfo[]>('/account/tokens'),
