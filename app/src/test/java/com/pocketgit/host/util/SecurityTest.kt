@@ -59,6 +59,29 @@ class SecurityTest {
         assertEquals(Security.hashSecret(pat), Security.hashSecret(pat))
     }
 
+    @Test fun `hex round-trips and rejects malformed input`() {
+        val bytes = byteArrayOf(0x00, 0x0f, 0x7f, 0x80.toByte(), 0xff.toByte(), 0x10)
+        assertEquals("000f7f80ff10", Security.hex(bytes))
+        assertArrayEquals(bytes, Security.hexToBytes("000f7f80ff10"))
+        assertArrayEquals(bytes, Security.hexToBytes("000F7F80FF10"))
+        assertArrayEquals(byteArrayOf(), Security.hexToBytes(""))
+        assertNull(Security.hexToBytes("abc"))
+        assertNull(Security.hexToBytes("zz"))
+        assertNull(Security.hexToBytes("0 1"))
+        assertEquals("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", Security.sha256Hex(""))
+        // Fixed seed check against a known digest.
+        assertEquals("2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae", Security.sha256Hex("foo"))
+    }
+
+    @Test fun `authorization header edge cases`() {
+        assertNull(Security.parseAuthorization(""))
+        assertNull(Security.parseAuthorization("Basic not*base64"))
+        assertNull(Security.parseAuthorization("Basic " + Base64.getEncoder().encodeToString("nocolon".toByteArray())))
+        // A password may contain colons; only the first one separates.
+        assertEquals(Security.AuthHeader.Basic("alice", "a:b:c"), Security.parseAuthorization("Basic " + Base64.getEncoder().encodeToString("alice:a:b:c".toByteArray())))
+        assertEquals(Security.AuthHeader.Bearer("tok"), Security.parseAuthorization("bearer tok"))
+    }
+
     @Test fun `repo names are validated`() {
         assertTrue(com.pocketgit.host.git.GitService.isValidName("my-repo_1.2"))
         assertFalse(com.pocketgit.host.git.GitService.isValidName("../evil"))

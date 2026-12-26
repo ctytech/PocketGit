@@ -15,11 +15,33 @@ import javax.crypto.spec.SecretKeySpec
  */
 object Security {
 
+    private const val HEX = "0123456789abcdef"
     private val random = SecureRandom()
     const val PBKDF2_ITERATIONS = 120_000
     const val PAT_PREFIX = "pgp_"
 
-    fun hex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it) }
+    fun hex(bytes: ByteArray): String {
+        val chars = CharArray(bytes.size * 2)
+        for (i in bytes.indices) {
+            val value = bytes[i].toInt() and 0xff
+            chars[2 * i] = HEX[value ushr 4]
+            chars[2 * i + 1] = HEX[value and 0x0f]
+        }
+        return String(chars)
+    }
+
+    /** Decodes a hex string (either case); null when it is malformed, so bad rows cannot crash a login. */
+    fun hexToBytes(hex: String): ByteArray? {
+        if (hex.length % 2 != 0) return null
+        val out = ByteArray(hex.length / 2)
+        for (i in out.indices) {
+            val hi = Character.digit(hex[2 * i], 16)
+            val lo = Character.digit(hex[2 * i + 1], 16)
+            if (hi < 0 || lo < 0) return null
+            out[i] = ((hi shl 4) or lo).toByte()
+        }
+        return out
+    }
 
     fun randomToken(byteCount: Int = 24): String {
         val bytes = ByteArray(byteCount)
@@ -35,7 +57,11 @@ object Security {
 
     fun hashPassword(password: String, salt: ByteArray): ByteArray {
         val spec = PBEKeySpec(password.toCharArray(), salt, PBKDF2_ITERATIONS, 256)
-        return SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+        try {
+            return SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+        } finally {
+            spec.clearPassword()
+        }
     }
 
     fun verifyPassword(password: String, salt: ByteArray, expectedHash: ByteArray): Boolean {
@@ -43,10 +69,7 @@ object Security {
         return MessageDigest.isEqual(actual, expectedHash)
     }
 
-    fun sha256Hex(input: String): String =
-        MessageDigest.getInstance("SHA-256")
-            .digest(input.toByteArray(StandardCharsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
+    fun sha256Hex(input: String): String = hex(sha256Bytes(input.toByteArray(StandardCharsets.UTF_8)))
 
     fun sha256Bytes(input: ByteArray): ByteArray =
         MessageDigest.getInstance("SHA-256").digest(input)
@@ -70,7 +93,7 @@ object Security {
     fun hmacSha256Hex(secret: String, payload: ByteArray): String {
         val mac = Mac.getInstance("HmacSHA256")
         mac.init(SecretKeySpec(secret.toByteArray(StandardCharsets.UTF_8), "HmacSHA256"))
-        return mac.doFinal(payload).joinToString("") { "%02x".format(it) }
+        return hex(mac.doFinal(payload))
     }
 
     /** Parses an HTTP Authorization header. Returns (username, secret) for Basic, or a Bearer token. */
