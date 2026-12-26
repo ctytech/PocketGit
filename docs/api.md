@@ -89,7 +89,7 @@ never a user session, never allows push and does not expire. Revoke it with
 `GET /api/v1/health` → 200:
 
 ```json
-{ "ok": true, "version": "0.1.0", "serverName": "PocketGit",
+{ "ok": true, "version": "0.4.0", "serverName": "PocketGit",
   "role": "PRIMARY", "httpPort": 8080, "sshPort": 2222, "httpsEnabled": false,
   "sshHostKeyFingerprint": "SHA256:…" }
 ```

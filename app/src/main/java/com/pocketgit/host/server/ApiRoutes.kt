@@ -1,6 +1,7 @@
 package com.pocketgit.host.server
 
 import android.content.Context
+import com.pocketgit.host.BuildConfig
 import com.pocketgit.host.auth.AuthService
 import com.pocketgit.host.backup.REPLICA_URL_HEADER
 import com.pocketgit.host.backup.REPLICA_NAME_HEADER
@@ -68,7 +69,7 @@ fun Route.apiRoutes(s: ServerServices) {
         get("/health") {
             val settings = s.db.settings()
             call.respond(HealthDto(
-                ok = true, version = "0.1.0", serverName = settings.serverName(),
+                ok = true, version = BuildConfig.VERSION_NAME, serverName = settings.serverName(),
                 role = s.serverRole().name, httpPort = settings.httpPort(),
                 sshPort = settings.sshPort(), httpsEnabled = settings.httpsEnabled(),
                 sshHostKeyFingerprint = s.sshHostKeyFingerprint(),
@@ -208,7 +209,7 @@ fun Route.apiRoutes(s: ServerServices) {
                         serverRole = s.serverRole().name,
                         syncIntervalMinutes = settings.syncIntervalMinutes(),
                         storagePath = s.storage.workingRoot.absolutePath,
-                        version = "0.1.0",
+                        version = BuildConfig.VERSION_NAME,
                         localUrl = "${if (settings.httpsEnabled()) "https" else "http"}://${localIpAddress()}:${settings.httpPort()}",
                         storage = StorageStatsDto(
                             repoCount = usage.repoCount, gitBytes = usage.gitBytes,

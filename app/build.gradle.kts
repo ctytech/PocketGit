@@ -8,6 +8,9 @@ plugins {
     id("com.google.devtools.ksp") version "2.0.21-1.0.27"
 }
 
+// The release version, in one place. A published build is tagged "v" + this value.
+val releaseVersion = "0.4.0"
+
 android {
     namespace = "com.pocketgit.host"
     compileSdk = 35
@@ -16,8 +19,9 @@ android {
         applicationId = "com.pocketgit.host"
         minSdk = 29
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        // Derived from the version, so it only ever moves forward: 0.4.0 is 400, 1.2.3 is 10203.
+        versionCode = releaseVersion.split('.').fold(0) { code, part -> code * 100 + part.toInt() }
+        versionName = releaseVersion
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -37,6 +41,8 @@ android {
     }
     buildFeatures {
         compose = true
+        // The API and the phone console report VERSION_NAME; nothing else may spell the version.
+        buildConfig = true
     }
     packaging {
         resources {

@@ -113,7 +113,7 @@
       </main>
 
       <footer class="footer">
-        <span>PocketGit {{ siteInfo?.version || '0.1.0' }}</span>
+        <span>PocketGit {{ siteInfo?.version ?? '' }}</span>
         <span>Self-hosted on a phone · LAN / VPN only</span>
         <router-link :to="{ name: 'licenses' }">Open source licenses</router-link>
       </footer>

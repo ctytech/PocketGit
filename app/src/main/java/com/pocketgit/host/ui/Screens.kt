@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.navigation.NavHostController
+import com.pocketgit.host.BuildConfig
 import com.pocketgit.host.backup.QrCode
 import com.pocketgit.host.data.BackupPeerEntity
 import com.pocketgit.host.data.LogEntryDto
@@ -293,7 +294,7 @@ fun ServerScreen(viewModel: MainViewModel, nav: NavHostController) {
             SwissButton("Logs", { nav.navigate("logs") }, Modifier.weight(1f), kind = SwissButtonKind.Outline)
         }
         Spacer(Modifier.height(18.dp))
-        Text("PocketGit 0.1.0  ·  runs in a foreground service", style = MaterialTheme.typography.bodySmall, color = MutedInk)
+        Text("PocketGit ${BuildConfig.VERSION_NAME}  ·  runs in a foreground service", style = MaterialTheme.typography.bodySmall, color = MutedInk)
         Spacer(Modifier.height(24.dp))
     }
 
@@ -607,7 +608,7 @@ fun SettingsScreen(viewModel: MainViewModel, nav: NavHostController) {
         Text("Storage root", style = MaterialTheme.typography.labelSmall, color = MutedInk)
         Text(server.workingRoot, style = MaterialTheme.typography.bodySmall, color = MutedInk)
         Spacer(Modifier.height(14.dp))
-        Notice("PocketGit 0.1.0 — repositories, LFS objects and release assets are stored in app-private files. Uninstalling or clearing app data deletes them; a paired backup phone is the safe copy.", danger = true)
+        Notice("PocketGit ${BuildConfig.VERSION_NAME} — repositories, LFS objects and release assets are stored in app-private files. Uninstalling or clearing app data deletes them; a paired backup phone is the safe copy.", danger = true)
         Spacer(Modifier.height(24.dp))
     }
 }

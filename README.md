@@ -35,7 +35,7 @@ PocketGit is built for one developer and a phone that is always nearby: an old p
 
 ## Quick start
 
-Requirements: JDK 17, Android SDK with platform 35, Node 22, adb and an Android 10+ phone or emulator.
+A pre-release APK is on the [releases page](https://github.com/ctytech/PocketGit/releases). To build the same app from source you need JDK 17, Android SDK with platform 35, Node 22, adb and an Android 10+ phone or emulator.
 
 ```sh
 git clone https://github.com/ctytech/PocketGit.git

@@ -93,6 +93,19 @@ cd web && npm install && npm run build && cd ..
   configures no signing key. Sign it with the SDK's `apksigner`, or install
   the debug build.
 
+## Versioning and releases
+
+- The version lives in two places: `releaseVersion` in
+  [app/build.gradle.kts](../app/build.gradle.kts) for the app, and `version`
+  in [web/package.json](../web/package.json) for the web package. Everything
+  else reads it: `versionCode` is derived from `releaseVersion` (0.4.0 is
+  400, 1.2.3 is 10203), and the API, the phone console and the web footer
+  report `BuildConfig.VERSION_NAME`.
+- A release is tagged `vX.Y.Z` on `main` and published on GitHub. The APK is
+  the debug build of that commit, named `PocketGit-vX.Y.Z-debug.apk`, with a
+  `SHA256SUMS` file beside it. Run the emulator checks in
+  [Testing](testing.md) on that build before publishing.
+
 ## Android API compatibility
 
 `minSdk` is 29 (Android 10). Run `./gradlew :app:lintDebug` after touching
