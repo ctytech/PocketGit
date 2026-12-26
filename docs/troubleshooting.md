@@ -40,7 +40,7 @@ adb logcat -s PocketGit AndroidRuntime
 | Server shows STOPPED right after Start | The start failed, and it does not pretend to run | Server logs hold `Server start failed on port N: …` (address in use, unreadable certificate); fix and start again |
 | A changed port or HTTPS does not apply | Listeners keep the old settings until a restart | Stop server, then Start server; reconnect at the new address |
 | Browser warns about the certificate | HTTPS is on and the certificate is self-signed | Continue past the warning, or use a private VPN |
-| Git refuses the HTTPS certificate | The certificate does not name the phone's address | For a one-off on a trusted network: `GIT_SSL_NO_VERIFY=true`; otherwise use HTTP on a trusted network or a VPN |
+| Git refuses the HTTPS certificate | The client does not trust the phone's certificate | Save the chain and pass it with `http.sslCAInfo` ([Git workflows](git-workflows.md#http-and-https)); for a one-off on a trusted network: `GIT_SSL_NO_VERIFY=true` |
 | Web loads but the API returns 401 | The browser session expired, for example after a replica imported a snapshot | Sign in again |
 | Web admin has no network fields | By design: they belong to the phone | Change ports and HTTPS on the phone's Settings screen |
 | An emulator cannot reach the server | Emulator NAT | Use `adb forward`; for two emulators follow the routing in [Testing](testing.md#6-two-emulator-pairing--sync-manual-procedure) |
@@ -59,7 +59,7 @@ adb logcat -s PocketGit AndroidRuntime
 | A push does not reach the replica | The primary does not know the replica's address, or it changed | The replica reports its address on every snapshot request; press **Sync now**; see the [backup protocol](architecture.md#backup-protocol) |
 | Everyone is signed out after a sync | Expected | Sessions are not copied; sign in again |
 | Last sync failed after enabling HTTPS | The replica needs the new HTTPS address | Generate a new pairing code for the HTTPS address and pair again |
-| "The primary's HTTPS certificate changed" | The primary has a new certificate, after a reinstall or cleared storage | Generate a new pairing code on the primary and scan it |
+| "The primary's HTTPS key changed" | The primary has a new key, after a reinstall or cleared storage | Generate a new pairing code on the primary and scan it |
 | A very large push fails with 413 | A push is limited to 1 GiB | Use Git LFS for large files or push in smaller batches |
 | Deleting the default branch is rejected | By design, over HTTP and SSH | Point HEAD at another branch first (create one if needed) |
 | Promotion left two primaries | Split-brain: two copies were active | Stop serving on one at once, pick the authoritative copy, demote or reinstall the other |
@@ -77,6 +77,7 @@ adb logcat -s PocketGit AndroidRuntime
 | Token lost | Tokens are shown only once | Revoke the old token, create a new one and update the client |
 | SSH permission denied | Key not added to the right user, wrong port or key | **Account → SSH keys**; `GIT_SSH_COMMAND='ssh -i <key> -p 2222'`; run `ssh -v` |
 | 401 after revoking a backup device | Expected | Pair again with a new code |
+| SSH asks to confirm a host key | First connection to this phone | Compare the fingerprint with **Settings → Network** on the phone or the web admin page, then accept. A changed fingerprint on a later connection means the app was reinstalled |
 
 ## Git LFS
 
@@ -122,7 +123,8 @@ adb logcat -s PocketGit AndroidRuntime
 
 ## Diagnostic reference
 
-- `GET /api/v1/health`: public status — name, version, role, ports, HTTPS.
+- `GET /api/v1/health`: public status — name, version, role, ports, HTTPS
+  and the SSH host key fingerprint.
 - `GET /api/v1/admin/logs`: admin session; the recent log buffer.
 - `GET /api/v1/admin/server`: admin session; storage and port facts.
 - `GET /backup/v1/status`: with a valid pairing token; the role.

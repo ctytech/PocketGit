@@ -77,9 +77,10 @@ More screenshots: [web repository](docs/screenshots/web-repository.png), [web ad
 
 ## Verification
 
-- **96 JVM unit tests** (95 pass, 1 environment-gated skip), including an integration test that runs real `git` against the embedded server: clone, chunked push, default-branch protection and the replica mirror.
+- **106 JVM unit tests** (105 pass, 1 environment-gated skip), including an integration test that runs real `git` against the embedded server: clone, chunked push, default-branch protection and the replica mirror.
 - Android lint reports 0 errors, and the web build passes its strict type-check.
-- The 105-check end-to-end suite (`scripts/e2e_api.py`) and the emulator, browser and device checks are described in [Testing](docs/testing.md) but **have not been run on the current build**. Run them before relying on the API routes, HTTPS or SSH on a device.
+- On an Android 15 emulator: the 109-check end-to-end suite (`scripts/e2e_api.py`) passes, an install over the previous build's data migrates the database, git verifies HTTPS from a saved certificate chain through a certificate reissue, and a replica stays paired across a reissue and refuses a new key.
+- Not run on the current build: the browser pass, reboot auto-start, a real Git LFS round trip and an SSH clone. [Testing](docs/testing.md) has each layer.
 
 Contributions are welcome — start with [CONTRIBUTING.md](CONTRIBUTING.md) and [Development](docs/development.md). For security reports, read [SECURITY.md](SECURITY.md).
 

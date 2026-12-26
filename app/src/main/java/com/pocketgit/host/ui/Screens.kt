@@ -403,7 +403,7 @@ fun BackupScreen(viewModel: MainViewModel, nav: NavHostController) {
             if (pairing != null) {
                 Spacer(Modifier.height(14.dp))
                 val p = pairing!!
-                val payload = pairingPayload(p.url, p.token, p.cert)
+                val payload = pairingPayload(p.url, p.token, p.pin)
                 val bitmap = remember(payload) { QrCode.encode(payload) }
                 Column(
                     Modifier.fillMaxWidth().background(Color.White).border(1.dp, Ink).padding(18.dp),
@@ -571,6 +571,21 @@ fun SettingsScreen(viewModel: MainViewModel, nav: NavHostController) {
             }
             SwissSwitch(httpsEnabled, { httpsEnabled = it })
         }
+        Spacer(Modifier.height(12.dp))
+        // What SSH asks a client to confirm on first contact; a user compares the two.
+        val hostKey = server.sshHostKeyFingerprint
+        val clipboard = LocalClipboardManager.current
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("SSH host key", style = MaterialTheme.typography.titleLarge)
+                Text(hostKey ?: "Not available yet.", style = MaterialTheme.typography.bodySmall, color = MutedInk)
+            }
+            if (hostKey != null) SwissButton("Copy", {
+                clipboard.setText(AnnotatedString(hostKey))
+                viewModel.showMessage("SSH host key copied")
+            }, kind = SwissButtonKind.Quiet)
+        }
+        Text("The fingerprint SSH asks you to confirm the first time you connect.", style = MaterialTheme.typography.bodySmall, color = MutedInk)
         Spacer(Modifier.height(14.dp))
         SwissButton("Save network settings", { viewModel.saveNetworkSettings(httpText, sshText, httpsEnabled) }, Modifier.fillMaxWidth())
         ThinRule()
@@ -683,7 +698,7 @@ fun LogsScreen(viewModel: MainViewModel, nav: NavHostController) {
             ThinRule()
         }
         if (logs.isEmpty()) item { Text("Nothing logged yet.", color = MutedInk) }
-        // Keyed by id: two entries with the same text in the same millisecond used to share a key.
+        // Keyed by id: two entries can share the same text and the same millisecond.
         items(logs, key = { it.id }) { entry -> LogRow(entry) }
         item { Spacer(Modifier.height(24.dp)) }
     }

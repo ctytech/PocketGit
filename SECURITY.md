@@ -28,7 +28,7 @@ small project. Good-faith research on your own devices is welcome.
 
 ## Hardening checklist in brief
 
-- Use HTTPS (the server has a self-signed certificate) or a private VPN.
+- Use HTTPS (the phone signs its own certificate) or a private VPN.
 - Use unique admin credentials; prefer personal access tokens over passwords.
 - Revoke backup devices you no longer use. A backup token can read the whole
   snapshot and all LFS objects, so treat its QR code as a credential.

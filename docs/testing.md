@@ -1,7 +1,7 @@
 # Testing
 
 PocketGit is verified in layers: JVM unit tests, a strict web build plus
-browser checks, a 105-check API/git suite against an Android emulator, and
+browser checks, a 109-check API/git suite against an Android emulator, and
 phone-console checks with uiautomator. The goal is evidence for the behaviour
 described in the other guides. There is no hosted CI; every command below runs
 locally.
@@ -10,17 +10,19 @@ locally.
 
 | Layer | Command / method | Status |
 |---|---|---|
-| JVM unit tests | `./gradlew :app:testDebugUnitTest` | **96 tests: 95 pass, 1 skipped** (environment-gated) |
+| JVM unit tests | `./gradlew :app:testDebugUnitTest` | **106 tests: 105 pass, 1 skipped** (environment-gated) |
 | Debug build | `./gradlew :app:assembleDebug` | **pass** |
 | Android lint (minSdk 29) | `./gradlew :app:lintDebug` | **0 errors, 27 warnings** |
 | Web type-check + build | `cd web && npm run build` | **pass**; initial JS ~135 kB raw / 51 kB gzip |
 | Documentation links | `python3 scripts/check_docs.py` | **pass** |
-| API/git E2E (section 3) | `scripts/e2e_api.py`, 105 checks | **not run on the current build** |
-| Two-emulator sync (section 6) | pairing, HTTPS pinning, promotion | **not run on the current build** |
+| API/git E2E (section 3) | `scripts/e2e_api.py`, 109 checks | **pass** on an API 35 emulator |
+| Upgrade from schema 3 (section 4) | install over the previous build's data | **pass** on two emulators |
+| HTTPS certificate and git (section 7) | reissue, saved chain, pairing pin | **pass** on an API 35 emulator |
+| Two-emulator sync (section 6) | pairing, HTTPS pinning, promotion | **URL + token pairing and the pin pass; QR scan and promotion not run** |
+| SSH (section 7) | host key fingerprint, clone and push | **fingerprint pass; clone and push not run** |
 | Browser pass (section 2) | Chrome at 1440 px and 390 px | **not run on the current build** |
-| Phone console and reboot (section 4) | uiautomator, `adb reboot` | **not run on the current build** |
+| Phone console and reboot (section 4) | uiautomator, `adb reboot` | **start/stop and the Backup and Settings screens pass; reboot not run** |
 | Real Git LFS (section 5) | git-lfs round trip | **not run on the current build** |
-| SSH (section 7) | clone and push over SSH | **not run on the current build** |
 
 The emulator layers exercise the API routes, HTTPS and SSH, which have no JVM
 tests. Run them before a release and after changes to those areas. Reference
@@ -53,8 +55,12 @@ Covers:
 - `LfsStoreTest`: OID format, SHA-256 upload, mismatch rejection, size limit,
   metadata and repo-deletion cleanup.
 - `CertGeneratorTest`: Android's limited `BC` provider is replaced before a
-  working PKCS12 certificate is generated; the keystore is replaced when damaged
-  or renamed, and carries `subjectAltName`.
+  working PKCS12 keystore is generated. It holds a ten-year root and a server
+  certificate under one key; a damaged keystore is replaced, a new address or
+  server name reissues the server certificate under the same root, key and
+  addresses, and a keystore from before there was a root is upgraded under its
+  key. A saved chain still validates a reissued certificate, and does not
+  vouch for another install.
 - `GitHttpIntegrationTest`: the real git routes on the embedded Netty engine —
   anonymous, public, private and pairing-token access, replica 403, oversize
   413, and the real `git` CLI cloning 3 MB, pushing a chunked pack above 1 MiB
@@ -62,9 +68,14 @@ Covers:
 - Mirror sync through those routes: a full first sync, no transfer when nothing
   changed, a delta pack of a few hundred bytes for a new commit, and deleted
   branches disappearing.
-- `TlsProxyTest` (real TLS sockets, both directions, `stop()` closing an idle
-  connection), `PinnedTrustManagerTest`, request parsing, bounded uploads and
-  the asset cache.
+- `TlsProxyTest` with real TLS sockets: traffic both ways, a client that
+  saved the chain verifying by address through a reissue (and refused with
+  another install's chain), and `stop()` closing an idle connection.
+- `PinnedTrustManagerTest`: a reissued certificate with the pinned key is
+  accepted and another key is refused.
+- `SshHostKeyTest`: the host key is created once, a damaged file is replaced,
+  and its fingerprint is the one `ssh-keygen` reports for the file.
+- Request parsing, bounded uploads and the asset cache.
 
 `JGitHttpCloneTest` is a live clone check and is skipped unless
 `POCKETGIT_TEST_URL` (and optionally `POCKETGIT_TEST_TOKEN`) is set. It is the
@@ -135,7 +146,7 @@ repositories and exits non-zero on the first failure. `POCKETGIT_PASSWORD`
 sets the admin password (default `password123`) and `POCKETGIT_EMU_HOST`
 defaults to `10.0.2.2` for webhook delivery.
 
-What the 105 checks cover:
+What the 109 checks cover:
 
 - auth login, me and 401; invite and registration; disabled user;
 - repo create and validation, visibility, public and private metadata;
@@ -143,7 +154,8 @@ What the 105 checks cover:
 - issues, comments and labels; same-repo PR diff and merge; tags;
   releases and assets (including multipart filename traversal); zip upload;
   search;
-- repository ZIP export; webhook delivery and HMAC signature;
+- repository ZIP export; webhook delivery, HMAC signature and the recorded
+  deliveries (a success, a failure with its reason, manage access);
 - forks, cross-repo PRs and upstream sync;
 - stars, follows and the `scope=following` activity filter;
 - orgs, members, teams, team repo access and last-owner protection;
@@ -181,9 +193,25 @@ UI checks via `adb shell uiautomator dump /sdcard/ui.xml` (texts and bounds):
 - **Storage**: used and free bytes, git/LFS/assets breakdown, repo size list.
 - **Backup**: role block, pairing QR after Generate, device list. Revoking a
   device removes it from the list and from `GET /api/v1/admin/backup`.
-- **Settings**: Resume after reboot switch, network fields, sync interval.
+- **Settings**: Resume after reboot switch, network fields, SSH host key
+  fingerprint, sync interval.
 - **Access & invites**, **Logs**, and the QR scanner permission and empty
   state.
+
+### Upgrade check
+
+1. On an emulator that still has the previous build with data, install the
+   current APK over it with `adb install -r`.
+2. Open the app and start the server: it shows the repositories and runs.
+3. Copy the database out and confirm the schema moved from 3 to 4 with the old
+   rows intact (the three files together: recent writes sit in the WAL):
+
+   ```sh
+   for f in pocketgit.db pocketgit.db-wal pocketgit.db-shm; do
+     adb exec-out run-as com.pocketgit.host cat databases/$f > /tmp/$f
+   done
+   sqlite3 /tmp/pocketgit.db 'PRAGMA user_version; select count(*) from repos;'
+   ```
 
 Automation tips: tap the EditText bounds rather than the label text; use
 `input keycombination 113 29` (Ctrl+A), keyevent 67 and `input text` to
@@ -235,9 +263,9 @@ read-access paths on one emulator; this procedure adds the real pairing.
    (public, private, org-owned and empty). Install PocketGit on a second AVD
    and complete its first-run setup.
 2. On the primary, **Backup → Generate pairing code** (or
-   `POST /api/v1/admin/backup/pairing`). The response is `{url, token, cert}`;
-   the QR payload is `{type:"pocketgit-pair", url, token, cert}`. `cert` is
-   the SHA-256 of the primary's HTTPS certificate and is absent over HTTP.
+   `POST /api/v1/admin/backup/pairing`). The response is `{url, token, pin}`;
+   the QR payload is `{type:"pocketgit-pair", url, token, pin}`. `pin` is
+   the SHA-256 of the primary's HTTPS public key and is absent over HTTP.
 3. On the replica, **Backup → Scan pairing QR code**, or enter the URL and
    token. The app syncs first and sets the role to REPLICA only once that sync
    has succeeded. A wrong address or token leaves it a primary and shows
@@ -250,11 +278,12 @@ read-access paths on one emulator; this procedure adds the real pairing.
    peer's own token** for `POST /backup/v1/sync-request`; the new commit must
    arrive through the push-triggered sync, not only on the timer.
 6. HTTPS: on the primary's Settings turn on HTTPS → Save → Stop and Start,
-   then generate a new pairing code. The URL starts with `https`, `cert` is
-   set, and a replica paired with it pins the certificate and syncs. To prove
-   the pin, reinstall the primary (or clear its data), set it up again and
-   start it: the certificate differs, so the already-paired replica refuses
-   with *The primary's HTTPS certificate changed* until it is re-paired.
+   then generate a new pairing code. The URL starts with `https`, `pin` is
+   set, and a replica paired with it pins the key and syncs. To prove
+   the pin, reinstall the primary (or clear its data; on a rooted emulator
+   deleting `files/server.p12` does the same), set it up again and start it:
+   the key differs, so the already-paired replica refuses with *The primary's
+   HTTPS key changed* until it is re-paired.
 7. Promote on the replica: the old primary receives `/demote` and the roles
    swap. SSH clone and push can be checked alongside.
 
@@ -280,10 +309,29 @@ the API 33-only `java.io` methods.
 
 ## 7. HTTPS, SSH and API validation one-offs
 
-- HTTPS health: `curl -k https://127.0.0.1:28081/api/v1/health`, then
-  `GIT_SSL_NO_VERIFY=true git clone https://admin:<password>@.../repo.git`.
-- SSH: add an Ed25519 key under Account or with
-  `POST /api/v1/account/ssh-keys`; forward `2223→2222`; clone with
+- HTTPS: `curl -k https://127.0.0.1:28081/api/v1/health`. Save the chain
+  and clone with it as the CA, which fails unless the certificate names the
+  address:
+
+  ```sh
+  openssl s_client -showcerts -connect 127.0.0.1:28081 </dev/null 2>/dev/null \
+    | awk '/BEGIN CERTIFICATE/, /END CERTIFICATE/' > /tmp/pocketgit.pem
+  openssl x509 -in /tmp/pocketgit.pem -text | grep -A1 'Subject Alternative Name'
+  git -c http.sslCAInfo=/tmp/pocketgit.pem clone https://admin:<password>@127.0.0.1:28081/<owner>/<repo>.git
+  ```
+
+  `subjectAltName` must list `127.0.0.1`, `::1`, `localhost` and the
+  emulator's own addresses (`ip -4 addr` on the device). On a rooted emulator,
+  `ip addr add 10.0.2.99/24 dev eth0` changes the addresses: within one 30 s
+  tick of the sync loop the log reads *HTTPS certificate issued for this
+  phone's addresses*, the new address is in `subjectAltName`, and the same
+  clone still verifies. `POST /api/v1/admin/backup/pairing` returns a `pin`
+  equal to the SHA-256 of the key in the saved chain.
+- SSH: `sshHostKeyFingerprint` in `/api/v1/health` equals
+  `ssh-keygen -lf <(ssh-keyscan -p 2223 127.0.0.1 2>/dev/null)` on the
+  forwarded port and what the phone shows under Settings → Network. Add an
+  Ed25519 key under Account or with `POST /api/v1/account/ssh-keys`; forward
+  `2223→2222`; clone with
   `GIT_SSH_COMMAND='ssh -i <key> -p 2223 -o StrictHostKeyChecking=no'`.
 - Admin validation: `PATCH /admin/server` with `httpPort` 0, `httpPort` 18080,
   equal HTTP and SSH ports or `syncIntervalMinutes` 0 → 400. The status

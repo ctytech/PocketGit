@@ -15,13 +15,13 @@ object SettingsKeys {
     // Backup, as replica
     const val BACKUP_PRIMARY_URL = "backup.primary_url"
     const val BACKUP_PRIMARY_TOKEN = "backup.primary_token"
-    // SHA-256 of the primary's HTTPS certificate, from the pairing code or the first sync.
-    const val BACKUP_PRIMARY_CERT = "backup.primary_cert"
+    // SHA-256 of the primary's HTTPS public key, from the pairing code or the first sync.
+    const val BACKUP_PRIMARY_PIN = "backup.primary_pin"
     const val BACKUP_LAST_SYNC_AT = "backup.last_sync_at"
     const val BACKUP_LAST_SYNC_OK = "backup.last_sync_ok"
 
-    // Legacy global pairing settings from v1.1. Pairing tokens are now one
-    // per backup_peers row; these keys are only read by the v2->v3 migration.
+    // The single pairing token that older databases kept here. Only the
+    // v2 -> v3 migration reads it, to copy it into each backup peer.
     const val BACKUP_PAIRING_TOKEN_HASH = "backup.pairing_token_hash"
     const val BACKUP_PAIRING_TOKEN = "backup.pairing_token"
     const val BACKUP_PAIRING_EXPIRES_AT = "backup.pairing_expires_at"

@@ -65,29 +65,33 @@ rate limiting, account lockout, e-mail verification or password reset.
 - Default HTTP sends credentials and content in clear text. Use HTTPS in
   Settings (self-signed certificate) or, preferably, a private VPN (e.g.
   Tailscale).
-- The HTTPS certificate names `PocketGit`, `localhost` and `127.0.0.1`, not
-  the phone's address. Browsers can continue past their warning. Git clients
-  cannot verify it on the phone's address, so they must skip verification for
-  the command — which encrypts but does not authenticate — or go through a
-  VPN.
-- The replica sync channel accepts exactly the primary's certificate. The
-  pairing QR carries its SHA-256 and the replica pins it; a manual URL + token
-  pairing learns the certificate on its first successful sync (trust on first
-  use). A different certificate later ends the sync with a message asking to
-  pair again, so the pairing token — which opens every private repository —
-  is not shown to whoever else answers at that address. A new certificate
-  (after a reinstall or cleared storage) therefore means re-pairing the
-  replicas.
+- The phone serves a certificate issued by its own root, which no authority
+  signed, so a browser warns. The certificate names the server (`PocketGit`),
+  `localhost`, both loopback addresses and the phone's IPv4 addresses, so a
+  client that is given the root can verify a connection by address. A new
+  address reissues the certificate under the same root, so a client that
+  saved the chain once keeps verifying.
+- The replica sync channel accepts only the primary's HTTPS key. The pairing
+  QR carries the SHA-256 of that public key and the replica pins it; a manual
+  URL + token pairing learns the key on its first successful sync (trust on
+  first use). The primary reissues its certificate with the same key when its
+  addresses change or it nears expiry, so replicas stay paired. A different
+  key later — the app was reinstalled or its storage cleared — ends the sync
+  with a message asking to pair again, so the pairing token, which opens every
+  private repository, is not shown to whoever else answers at that address.
 - Request bodies are bounded: the git, blob, diff, upload and LFS limits are
   listed in the [API reference](api.md#conventions). A malformed request is
   answered 400 with a reason.
 - SSH uses public-key or password auth on port 2222 by default. The host key
-  is generated on the phone and the app does not display its fingerprint, so
-  the first connection is trust on first use; SSH warns if the key ever
-  changes.
+  is generated on the phone, and its SHA-256 fingerprint is shown in the
+  phone's Settings → Network, on the web admin page and in
+  `GET /api/v1/health`: compare it with the prompt on a first connection.
+  SSH warns if the key ever changes.
 - Webhooks are outbound HTTP(S) requests from the phone; configure only URLs
   you trust. HMAC uses the per-hook secret and `X-PocketGit-Signature`.
-  Redirects are not followed.
+  Redirects are not followed. Every delivery is recorded — the status code,
+  or the reason the receiver could not be reached — and the latest 50 per
+  hook are listed in the repository settings and over the API.
 
 ## Data at rest and device loss
 
@@ -104,8 +108,9 @@ rate limiting, account lockout, e-mail verification or password reset.
 
 1. Use a long, unique admin password; keep it out of shell history.
 2. Prefer PATs for git/API clients; revoke tokens you no longer use.
-3. Use a private VPN, and never forward HTTP/SSH to the internet. HTTPS adds
-   encryption but its certificate cannot be verified by git clients.
+3. Use a private VPN, and never forward HTTP/SSH to the internet. HTTPS
+   encrypts, but each client has to be given the phone's certificate chain
+   once.
 4. Review Authorized backup devices; revoke anything old or unknown. Treat a
    pairing QR as a password.
 5. Disable accounts you no longer need; delete old invite codes.
@@ -118,10 +123,11 @@ rate limiting, account lockout, e-mail verification or password reset.
 
 - No rate limiting, login throttling or account lockout.
 - No MFA, no PAT scopes, no password change or reset.
-- No CA-issued HTTPS. The sync channel pins the primary's self-signed
-  certificate; it does not validate a chain.
+- No CA-issued HTTPS. The sync channel pins the primary's key; it does not
+  validate a chain.
 - Logs are an in-memory ring of 200 entries, not a durable audit log.
-- Webhook deliveries are not retried and have no UI or listing endpoint.
+- Webhook deliveries are not retried, and only the latest 50 per hook are
+  kept.
 - This list is intentionally explicit: plan your network accordingly.
 
 For reporting a vulnerability, see [SECURITY.md](../SECURITY.md).

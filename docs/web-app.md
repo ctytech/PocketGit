@@ -71,7 +71,9 @@ Markdown notes to a tag and accept files of up to 512 MiB each.
 page still renders when one of them is not yours to read. Collaborators get a
 READ, WRITE or ADMIN role. A webhook takes a payload URL, an optional
 comma-separated event list (only `push` is delivered) and an optional HMAC
-secret. Deleting the repository asks for confirmation.
+secret. **Deliveries** under a hook lists its latest attempts: delivered with
+the status code, or failed with the reason. Deleting the repository asks for
+confirmation.
 
 Repositories cannot be renamed: that would change every clone URL and backup
 path.
@@ -104,10 +106,10 @@ For admins only. Ports, HTTPS and always-on live on the host phone, because
 changing them needs a phone-side restart: this page shows them read-only.
 
 - **Server cards**: running state, role, repository count and local data. The
-  network panel lists the web URL, HTTP and SSH ports, HTTPS, sync interval,
-  version and storage path.
+  network panel lists the web URL, HTTP and SSH ports, the SSH host key
+  fingerprint, HTTPS, sync interval, version and storage path.
 - **Backup devices**: **Generate pairing code** shows the primary URL, the
-  token and, over HTTPS, the SHA-256 of the server certificate. Each code
+  token and, over HTTPS, the SHA-256 of the server's HTTPS public key. Each code
   adds a device with its own token, valid until it is revoked. The list shows
   every device with its last sync and last URL, and revokes with a
   confirmation. For a scannable QR code use the phone's Backup tab.
@@ -138,7 +140,6 @@ changing them needs a phone-side restart: this page shows them read-only.
 - Rename a repository, or change ports and HTTPS (use the phone's Settings).
 - Upload LFS files by drag and drop (use git-lfs), or lock LFS files.
 - Manage issue labels (the API does).
-- Show webhook delivery history.
 
 ---
 

@@ -90,12 +90,16 @@ never a user session, never allows push and does not expire. Revoke it with
 
 ```json
 { "ok": true, "version": "0.1.0", "serverName": "PocketGit",
-  "role": "PRIMARY", "httpPort": 8080, "sshPort": 2222, "httpsEnabled": false }
+  "role": "PRIMARY", "httpPort": 8080, "sshPort": 2222, "httpsEnabled": false,
+  "sshHostKeyFingerprint": "SHA256:…" }
 ```
 
 `role` is `PRIMARY` or `REPLICA`; the web UI uses it to show the read-only
 replica banner. `GET /backup/v1/status` returns `{"role":"PRIMARY"|"REPLICA"}`
-and requires a pairing/primary token.
+and requires a pairing/primary token. `sshHostKeyFingerprint` is the SHA-256
+fingerprint of the SSH host key in the form ssh clients print
+(`SHA256:<base64>`). The key is created on demand, so the fingerprint exists
+before the server first ran.
 
 ## Auth / account
 
@@ -135,9 +139,9 @@ manage.
 Disabling a user ends their sessions and tokens immediately.
 
 `GET /admin/server` returns:
-`{running, httpPort, httpsEnabled, sshPort, serverRole, syncIntervalMinutes,
-storagePath, version, localUrl, storage: {repoCount, gitBytes, lfsCount,
-lfsBytes, assetsBytes, freeBytes}}`.
+`{running, httpPort, httpsEnabled, sshPort, sshHostKeyFingerprint, serverRole,
+syncIntervalMinutes, storagePath, version, localUrl, storage: {repoCount,
+gitBytes, lfsCount, lfsBytes, assetsBytes, freeBytes}}`.
 `PATCH /admin/server` accepts `{httpPort?, httpsEnabled?, sshPort?,
 syncIntervalMinutes?}` → 204; ports 1–65535 with 18080 reserved (behind HTTPS
 the engine itself listens there on loopback), interval 1–1440, HTTP and SSH
@@ -282,30 +286,38 @@ files above 256 KiB and return at most 100 hits.
 ## Webhooks
 
 `{owner}/{repo}/webhooks` — GET/POST (`{url, events: ["push"], secret}`),
-DELETE `/{id}`. Owner/admin only; deliveries are recorded server-side and
-signed `X-PocketGit-Signature: sha256=…` (HMAC of raw body when secret set).
+DELETE `/{id}`. Owner/admin only; each delivery is POSTed with
+`X-PocketGit-Event: push` and signed `X-PocketGit-Signature: sha256=…`
+(HMAC of the raw body when a secret is set).
 
 `url` must be an `http(s)` URL with a host and at least one event is
 required. Redirects are not followed, so a signed body never travels to a
-host nobody configured. The newest 50 deliveries are kept per hook; they are
-not retried, have no listing endpoint, and go when the hook is deleted.
+host nobody configured.
+
+`GET {owner}/{repo}/webhooks/{id}/deliveries?limit=` lists the recorded
+attempts of a hook, newest first (owner/admin; 404 for an unknown hook).
+`limit` defaults to 20 and is at most 50. Each row is
+`{id, event, success, responseCode, error, payloadBytes, createdAt}`:
+`responseCode` is the receiver's answer, and `error` holds the reason when
+there was none, in which case `responseCode` is null. The newest 50 are kept
+per hook, failures are not retried, and they go when the hook is deleted.
 
 ## Admin backup devices
 
 | Method | Path | Auth | Notes |
 |---|---|---|---|
 | GET | `/admin/backup` | admin | `PeerDto[]`: `{id,label,url,pairedAt,lastSyncAt,lastSyncOk}` |
-| POST | `/admin/backup/pairing` | admin + PRIMARY | create a new device with its own token → `{url, token, cert}`; no expiry |
+| POST | `/admin/backup/pairing` | admin + PRIMARY | create a new device with its own token → `{url, token, pin}`; no expiry |
 | DELETE | `/admin/backup/peers/{id}` | admin + PRIMARY | revoke that device (204); 404 if missing |
 
 Generating a code creates a new authorised peer "`Backup device N`" with a
 unique random token, valid until that device is revoked. Phone and web admin
 can both generate and revoke.
 
-`cert` is the SHA-256 of the primary's HTTPS certificate (null over HTTP).
-The phone's pairing QR carries it and the replica pins it; a manual URL +
-token pairing learns the certificate on its first successful sync instead. A
-phone only becomes a replica after that first sync has succeeded.
+`pin` is the SHA-256 of the primary's HTTPS public key (null over HTTP).
+The phone's pairing QR carries it and the replica pins the key; a manual URL +
+token pairing learns the key on its first successful sync instead. A phone
+only becomes a replica after that first sync has succeeded.
 
 ## Backup (replica sync, token auth)
 

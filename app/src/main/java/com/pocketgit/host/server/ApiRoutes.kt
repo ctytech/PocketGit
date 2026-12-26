@@ -71,6 +71,7 @@ fun Route.apiRoutes(s: ServerServices) {
                 ok = true, version = "0.1.0", serverName = settings.serverName(),
                 role = s.serverRole().name, httpPort = settings.httpPort(),
                 sshPort = settings.sshPort(), httpsEnabled = settings.httpsEnabled(),
+                sshHostKeyFingerprint = s.sshHostKeyFingerprint(),
             ))
         }
 
@@ -214,6 +215,7 @@ fun Route.apiRoutes(s: ServerServices) {
                             lfsCount = usage.lfsCount, lfsBytes = usage.lfsBytes,
                             assetsBytes = usage.assetsBytes, freeBytes = usage.freeBytes,
                         ),
+                        sshHostKeyFingerprint = s.sshHostKeyFingerprint(),
                     )
                 )
             }
@@ -262,7 +264,7 @@ fun Route.apiRoutes(s: ServerServices) {
                     PairingDto(
                         url = "${if (s.db.settings().httpsEnabled()) "https" else "http"}://${localIpAddress()}:${s.db.settings().httpPort()}",
                         token = token,
-                        cert = s.certificateFingerprint(),
+                        pin = s.pairingPin(),
                     ),
                 )
             }

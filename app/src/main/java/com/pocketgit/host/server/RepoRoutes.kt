@@ -33,6 +33,9 @@ private const val MAX_COMMIT_LIST = 500
 private const val MAX_TITLE_CHARS = 512
 private const val MAX_TEXT_CHARS = 64 * 1024
 private const val MAX_SEARCH_HITS = 100
+// Delivery attempts listed for one webhook by default, and at most.
+private const val DEFAULT_DELIVERIES = 20
+private const val MAX_DELIVERIES = 50
 
 /** The visibility a request names, or null when the name is unknown. */
 internal fun parseVisibility(raw: String?): Visibility? = when (raw?.trim()?.lowercase()) {
@@ -121,7 +124,7 @@ fun Route.repoRoutes(s: ServerServices) {
             if (!GitService.isValidName(body.name)) {
                 return@post call.fail(HttpStatusCode.BadRequest, "Invalid repository name")
             }
-            // An unknown value used to fall back to public.
+            // Refused rather than widened to public.
             val visibility = parseVisibility(body.visibility)
                 ?: return@post call.fail(HttpStatusCode.BadRequest, "Visibility must be public or private")
             if (s.db.repos().byOwnerAndName(user.id, body.name) != null) {
@@ -386,7 +389,7 @@ fun Route.repoRoutes(s: ServerServices) {
                 val (repo, owner) = call.repo()
                 val user = call.requireWriteRepo(s, repo)
                 val name = call.parameters["name"].orEmpty()
-                // Deleting a tag that does not exist used to answer 204.
+                // A missing tag is 404, so a typo is not reported as success.
                 if (!s.git.deleteTag(owner, repo.name, name)) return@delete call.fail(HttpStatusCode.NotFound, "Tag not found")
                 s.repoChanged(user, repo, owner, "deleted tag $name")
                 call.respond(HttpStatusCode.NoContent)
@@ -530,7 +533,7 @@ fun Route.repoRoutes(s: ServerServices) {
                 if (body.title != null && (body.title.isBlank() || body.title.length > MAX_TITLE_CHARS)) {
                     return@patch call.fail(HttpStatusCode.BadRequest, "Title must be 1-$MAX_TITLE_CHARS characters")
                 }
-                // An unknown state used to be dropped silently.
+                // An unknown state is refused below rather than ignored.
                 val state = body.state?.let { raw ->
                     runCatching { IssueState.valueOf(raw.trim().uppercase()) }.getOrNull()
                         ?: return@patch call.fail(HttpStatusCode.BadRequest, "State must be open or closed")
@@ -675,7 +678,6 @@ fun Route.repoRoutes(s: ServerServices) {
                 call.respond(s.prDto(pr, s.db.users().byId(pr.authorId)?.username ?: ""))
             }
             patch("/pulls/{number}") {
-                // Documented, and the web UI calls it; the route was missing.
                 val (repo, _) = call.repo()
                 val pr = call.pull(repo.id) ?: return@patch call.fail(HttpStatusCode.NotFound, "Pull request not found")
                 val user = call.requireUser(s)
@@ -790,7 +792,7 @@ fun Route.repoRoutes(s: ServerServices) {
                 }
                 val created = s.git.listTags(owner, repo.name).none { it.name == tag }
                 if (created) {
-                    // A failed tag creation used to be ignored, leaving a release with no tag.
+                    // No release row without its tag.
                     try {
                         s.git.createTag(owner, repo.name, tag, repo.defaultBranch, user.username, user.gitEmail())
                     } catch (e: GitException) {
@@ -895,12 +897,28 @@ fun Route.repoRoutes(s: ServerServices) {
                 if (hook == null || hook.repoId != repo.id) {
                     return@delete call.fail(HttpStatusCode.NotFound, "Webhook not found")
                 }
-                // Its delivery history went with it, or stayed forever.
+                // The hook's delivery history goes with it.
                 s.db.withTransaction {
                     s.db.webhooks().deleteDeliveries(id)
                     s.db.webhooks().delete(id)
                 }
                 call.respond(HttpStatusCode.NoContent)
+            }
+            get("/webhooks/{id}/deliveries") {
+                val (repo, _) = call.repo()
+                call.requireManageRepo(s, repo)
+                val id = call.parameters["id"]?.toLongOrNull() ?: throw ApiException(HttpStatusCode.BadRequest, "Invalid id")
+                val hook = s.db.webhooks().byId(id)
+                if (hook == null || hook.repoId != repo.id) {
+                    return@get call.fail(HttpStatusCode.NotFound, "Webhook not found")
+                }
+                val limit = (call.request.queryParameters["limit"]?.toIntOrNull() ?: DEFAULT_DELIVERIES).coerceIn(1, MAX_DELIVERIES)
+                call.respond(s.db.webhooks().deliveriesFor(id, limit).map {
+                    WebhookDeliveryDto(
+                        it.id, it.event, it.success, it.responseCode, it.error,
+                        it.payload.toByteArray(Charsets.UTF_8).size, it.createdAt,
+                    )
+                })
             }
         }
     }

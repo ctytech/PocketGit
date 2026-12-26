@@ -95,9 +95,11 @@ covers credential helpers, branches, releases and Git LFS.
   `git lfs track "*.bin"` and push over the HTTP(S) remote; see
   [Git workflows](git-workflows.md#git-lfs).
 - **Prefer HTTPS?** In Settings turn on **HTTPS (self-signed)** and restart
-  the server. Browsers warn about the self-signed certificate; continue past
-  the warning. Git cannot verify that certificate on the phone's address, so
-  for git keep HTTP on a trusted network or use a private VPN.
+  the server. Browsers warn that no authority signed the certificate;
+  continue past the warning. Git verifies it once it has the phone's
+  certificate chain — see
+  [Git workflows](git-workflows.md#http-and-https) — or stay on HTTP within a
+  trusted network or a private VPN.
 
 ## Good to know
 

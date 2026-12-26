@@ -62,8 +62,6 @@ internal class RepoMirror(
         FileRepositoryBuilder.create(dir).use { repo ->
             val local = mirrorRefs(repo)
             // Nothing moved on the primary: skip the upload-pack round trip.
-            // Every sync used to re-download the whole repository and leave
-            // another full pack behind in the local object store.
             val unchanged = refs.isNotEmpty() &&
                 refs.all { (name, sha) -> local[name] == sha } && local.keys.all { it in refs }
             if (!unchanged && refs.isNotEmpty()) {

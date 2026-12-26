@@ -40,7 +40,7 @@ git transport, permissions or backup flow:
 POCKETGIT_BASE=http://127.0.0.1:28081 python3 scripts/e2e_api.py
 ```
 
-See [Testing](docs/testing.md) for the 105-check suite, the emulator workflow
+See [Testing](docs/testing.md) for the 109-check suite, the emulator workflow
 and the meaning of the one skipped test.
 
 ## Style

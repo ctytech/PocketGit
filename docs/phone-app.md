@@ -76,10 +76,10 @@ everything first and becomes REPLICA only once that first sync has succeeded.
 If it fails — wrong address, wrong token, primary unreachable — the phone
 stays PRIMARY with its own data and shows **Pairing failed**.
 
-The QR payload is `{ "type": "pocketgit-pair", "url": "…", "token": "…", "cert": "…" }`.
-`cert`, the SHA-256 of the primary's HTTPS certificate, is present only when
-the primary serves HTTPS. See [Backup and restore](backup-and-restore.md) for
-the full model and the recovery playbook.
+The QR payload is `{ "type": "pocketgit-pair", "url": "…", "token": "…", "pin": "…" }`.
+`pin`, the SHA-256 of the primary's HTTPS public key, is present only when the
+primary serves HTTPS. See [Backup and restore](backup-and-restore.md) for the
+full model and the recovery playbook.
 
 ## Settings
 
@@ -101,8 +101,13 @@ the full model and the recovery playbook.
   HTTP 8080, SSH 2222 and HTTPS off. An emulator usually needs another HTTP
   port, such as 18081.
 - Saving changes nothing until the server is stopped and started again.
+- **SSH host key** shows the SHA-256 fingerprint of this phone's SSH key with
+  a **Copy** button. It is the value SSH asks you to confirm on a first
+  connection; the key is created on demand, so the fingerprint is there
+  before the server ever ran.
 - Ports, HTTPS and always-on belong to the device. The web admin page shows
-  them read-only; the PATCH API exists for automation.
+  them read-only, together with the host key fingerprint; the PATCH API
+  exists for automation.
 
 ### 03 Replica sync
 

@@ -32,9 +32,11 @@ data class ServerUiState(
     val autoStart: Boolean = false,
     val localUrl: String = "",
     val primaryUrl: String = "",
+    // SHA256:<base64> of the SSH host key, for a first connection to be checked against.
+    val sshHostKeyFingerprint: String? = null,
 )
 
-data class PairingUiState(val url: String, val token: String, val cert: String? = null)
+data class PairingUiState(val url: String, val token: String, val pin: String? = null)
 
 class MainViewModel(private val context: Context) : ViewModel() {
     private val container = (context.applicationContext as PocketGitApp).container
@@ -110,6 +112,7 @@ class MainViewModel(private val context: Context) : ViewModel() {
             autoStart = settings.get(SettingsKeys.AUTO_START)?.toBooleanStrictOrNull() ?: false,
             localUrl = "${if (https) "https" else "http"}://${localIpAddress()}:$httpPort",
             primaryUrl = settings.get(SettingsKeys.BACKUP_PRIMARY_URL).orEmpty(),
+            sshHostKeyFingerprint = container.services.sshHostKeyFingerprint(),
         )
         _logs.value = container.logBuffer.recent()
     }
@@ -207,7 +210,7 @@ class MainViewModel(private val context: Context) : ViewModel() {
                 url = "${if (settings.httpsEnabled()) "https" else "http"}://${localIpAddress()}:${settings.httpPort()}",
                 token = token,
                 // Replicas pin it, so they can later tell the primary from an impostor.
-                cert = container.services.certificateFingerprint(),
+                pin = container.services.pairingPin(),
             )
             refreshLists()
             showMessage("Pairing code generated. Scan it on the backup phone.")
@@ -230,7 +233,7 @@ class MainViewModel(private val context: Context) : ViewModel() {
      * first sync has succeeded: a wrong address or token used to leave a
      * phone that rejected every push and held no data.
      */
-    fun pairAsReplica(url: String, token: String, cert: String? = null) {
+    fun pairAsReplica(url: String, token: String, pin: String? = null) {
         viewModelScope.launch(Dispatchers.IO) {
             val cleanedUrl = url.trim().trimEnd('/')
             val parsed = runCatching { java.net.URI(cleanedUrl) }.getOrNull()
@@ -242,7 +245,7 @@ class MainViewModel(private val context: Context) : ViewModel() {
             val wasPrimary = settings.serverRole() != ServerRole.REPLICA
             settings.put(SettingEntity(SettingsKeys.BACKUP_PRIMARY_URL, cleanedUrl))
             settings.put(SettingEntity(SettingsKeys.BACKUP_PRIMARY_TOKEN, token.trim()))
-            settings.put(SettingEntity(SettingsKeys.BACKUP_PRIMARY_CERT, cert ?: ""))
+            settings.put(SettingEntity(SettingsKeys.BACKUP_PRIMARY_PIN, pin ?: ""))
             _pairing.value = null
             showMessage("Syncing from $cleanedUrl…")
             val synced = try {
@@ -255,7 +258,7 @@ class MainViewModel(private val context: Context) : ViewModel() {
                     // Nothing was imported: leave this device exactly as it was.
                     settings.put(SettingEntity(SettingsKeys.BACKUP_PRIMARY_URL, ""))
                     settings.put(SettingEntity(SettingsKeys.BACKUP_PRIMARY_TOKEN, ""))
-                    settings.put(SettingEntity(SettingsKeys.BACKUP_PRIMARY_CERT, ""))
+                    settings.put(SettingEntity(SettingsKeys.BACKUP_PRIMARY_PIN, ""))
                 }
                 refreshServerState()
                 showMessage("Pairing failed: ${e.rootMessage}")
@@ -313,7 +316,7 @@ class MainViewModel(private val context: Context) : ViewModel() {
             container.db.settings().put(SettingEntity(SettingsKeys.SERVER_ROLE, ServerRole.PRIMARY.name))
             container.db.settings().put(SettingEntity(SettingsKeys.BACKUP_PRIMARY_URL, ""))
             container.db.settings().put(SettingEntity(SettingsKeys.BACKUP_PRIMARY_TOKEN, ""))
-            container.db.settings().put(SettingEntity(SettingsKeys.BACKUP_PRIMARY_CERT, ""))
+            container.db.settings().put(SettingEntity(SettingsKeys.BACKUP_PRIMARY_PIN, ""))
             refreshServerState()
             showMessage("This device is now the primary. Generate a pairing code for its backups.")
         }

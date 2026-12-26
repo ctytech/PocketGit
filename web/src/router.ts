@@ -35,7 +35,7 @@ export const router = createRouter({
     { path: '/:owner/:repo', name: 'repo', component: RepoView, props: true },
     { path: '/:owner/:repo/issues/:number', name: 'issue', component: IssueDetailView, props: true },
     { path: '/:owner/:repo/pulls/:number', name: 'pull', component: PullDetailView, props: true },
-    // Deeper unknown paths used to render a blank page: nothing matched.
+    // Deeper unknown paths get the not-found page instead of a blank one.
     { path: '/:pathMatch(.*)*', name: 'not-found', component: NotFoundView },
   ],
   scrollBehavior(to, from, savedPosition) {

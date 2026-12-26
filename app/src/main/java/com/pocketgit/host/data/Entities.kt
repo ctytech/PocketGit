@@ -215,6 +215,8 @@ data class WebhookDeliveryEntity(
     val payload: String,
     val responseCode: Int? = null,
     val success: Boolean = false,
+    // Why the receiver could not be reached; null when there was a response.
+    val error: String? = null,
     val createdAt: Long = System.currentTimeMillis(),
 )
 

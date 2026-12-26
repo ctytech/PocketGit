@@ -411,8 +411,8 @@ class GitService(private val root: File, private val maxArchiveExpandedBytes: Lo
                 var tree: ObjectId = commit.tree
                 if (clean.isNotEmpty()) {
                     // Resolve the folder in O(path components) instead of
-                    // walking the whole tree. (A recursive TreeWalk returns
-                    // files only, which used to hide every sub-folder.)
+                    // walking the whole tree; a recursive TreeWalk lists
+                    // files only and has no entries for sub-folders.
                     val folder = TreeWalk.forPath(repoObj, clean, commit.tree) ?: return emptyList()
                     folder.use {
                         if (it.fileMode != FileMode.TREE) return emptyList()

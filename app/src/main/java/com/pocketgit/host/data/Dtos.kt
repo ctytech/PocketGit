@@ -6,6 +6,8 @@ import kotlinx.serialization.Serializable
     val ok: Boolean, val version: String, val serverName: String = "PocketGit",
     val role: String = "PRIMARY", val httpPort: Int = 8080, val sshPort: Int = 2222,
     val httpsEnabled: Boolean = false,
+    // SHA256:<base64> of the SSH host key, so a first connection can be checked; null when it cannot be read.
+    val sshHostKeyFingerprint: String? = null,
 )
 @Serializable data class UserDto(val id: Long, val username: String, val role: String, val enabled: Boolean, val createdAt: Long)
 @Serializable data class ErrorDto(val error: String)
@@ -94,12 +96,18 @@ import kotlinx.serialization.Serializable
 
 @Serializable data class WebhookDto(val id: Long, val repoId: Long, val url: String, val events: String, val enabled: Boolean, val createdAt: Long)
 @Serializable data class CreateWebhookRequest(val url: String, val events: List<String> = listOf("push"), val secret: String = "")
+/** One delivery attempt. [responseCode] is null and [error] set when the receiver could not be reached at all. */
+@Serializable data class WebhookDeliveryDto(
+    val id: Long, val event: String, val success: Boolean, val responseCode: Int?, val error: String?,
+    val payloadBytes: Int, val createdAt: Long,
+)
 
 @Serializable data class ServerStatusDto(
     val running: Boolean, val httpPort: Int, val httpsEnabled: Boolean, val sshPort: Int,
     val serverRole: String, val syncIntervalMinutes: Int, val storagePath: String,
     val version: String, val localUrl: String,
     val storage: StorageStatsDto? = null,
+    val sshHostKeyFingerprint: String? = null,
 )
 @Serializable data class StorageStatsDto(
     val repoCount: Int, val gitBytes: Long, val lfsCount: Int, val lfsBytes: Long,
@@ -109,8 +117,8 @@ import kotlinx.serialization.Serializable
     val httpPort: Int? = null, val httpsEnabled: Boolean? = null,
     val sshPort: Int? = null, val syncIntervalMinutes: Int? = null,
 )
-/** [cert] is the SHA-256 of the primary's HTTPS certificate, which replicas pin; null over HTTP. */
-@Serializable data class PairingDto(val url: String, val token: String, val cert: String? = null)
+/** [pin] is the SHA-256 of the primary's HTTPS public key, which a replica pins; null over HTTP. */
+@Serializable data class PairingDto(val url: String, val token: String, val pin: String? = null)
 @Serializable data class PeerDto(val id: Long, val label: String, val url: String, val pairedAt: Long, val lastSyncAt: Long? = null, val lastSyncOk: Boolean? = null)
 /** [id] rises with every entry, so a list of them has stable unique keys. */
 @Serializable data class LogEntryDto(val time: Long, val level: String, val message: String, val id: Long = 0)

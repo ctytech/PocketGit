@@ -9,6 +9,8 @@ import com.pocketgit.host.git.GitService
 import com.pocketgit.host.lfs.LfsStore
 import com.pocketgit.host.server.*
 import com.pocketgit.host.storage.StorageManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 
 /** Composition root: builds the DB, git engine, auth, backup, SSH, and HTTP server once. */
@@ -29,9 +31,9 @@ class AppContainer(val context: Context) {
     private val certPassword = "pocketgit".toCharArray()
 
     val services: ServerServices = ServerServices(context, db, git, auth, storage, lfs, sync, webhooks, logBuffer).apply {
-        certificateFingerprint = {
-            // Only HTTPS pairs a certificate with the pairing code.
-            if (db.settings().httpsEnabled()) CertGenerator.fingerprint(certFile, certPassword) else null
+        pairingPin = {
+            // Only an HTTPS primary has a key a replica can pin.
+            if (db.settings().httpsEnabled()) CertGenerator.publicKeyFingerprint(certFile, certPassword) else null
         }
     }
 
@@ -69,6 +71,11 @@ class AppContainer(val context: Context) {
         },
         onPush = { actorId, repoId, owner, repo, summary -> services.pushHandler.handle(actorId, repoId, owner, repo, summary) },
     )
+
+    init {
+        // Reading the key parses a file, so it stays off the caller's dispatcher.
+        services.sshHostKeyFingerprint = { withContext(Dispatchers.IO) { sshServer.hostKeyFingerprint() } }
+    }
 
     val server: PocketGitServer = PocketGitServer(
         context = context,

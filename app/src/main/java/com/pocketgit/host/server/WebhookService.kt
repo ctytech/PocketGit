@@ -3,6 +3,7 @@ package com.pocketgit.host.server
 import com.pocketgit.host.data.WebhookDao
 import com.pocketgit.host.data.WebhookDeliveryEntity
 import com.pocketgit.host.util.Security
+import com.pocketgit.host.util.rootMessage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
@@ -26,16 +27,21 @@ class WebhookService(private val webhooks: WebhookDao) {
             if (hook.events.split(',').none { it.trim().equals("push", ignoreCase = true) }) continue
             var responseCode: Int? = null
             var success = false
+            var failure: String? = null
             try {
                 responseCode = withContext(Dispatchers.IO) { send(hook.url, hook.secret, body) }
                 success = responseCode in 200..299
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
-                // Recorded below as a failed delivery.
+            } catch (e: Exception) {
+                // Recorded below as a failed delivery, with the reason.
+                failure = e.rootMessage?.take(300) ?: e::class.java.simpleName
             }
             webhooks.insertDelivery(
-                WebhookDeliveryEntity(webhookId = hook.id, event = "push", payload = payload, responseCode = responseCode, success = success)
+                WebhookDeliveryEntity(
+                    webhookId = hook.id, event = "push", payload = payload,
+                    responseCode = responseCode, success = success, error = failure,
+                )
             )
             runCatching { webhooks.pruneDeliveries(hook.id, DELIVERIES_KEPT) }
         }

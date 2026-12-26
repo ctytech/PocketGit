@@ -42,7 +42,22 @@
       <template v-else>
         <ul v-if="webhooks.length" class="list-clean">
           <li v-for="hook in webhooks" :key="hook.id" class="list-row">
-            <div class="grow"><code>{{ hook.url }}</code><p class="small-text faint">events: {{ hook.events }}</p></div>
+            <div class="grow">
+              <div class="row"><code>{{ hook.url }}</code><button class="btn ghost tiny" type="button" @click="toggleDeliveries(hook.id)">{{ openHook === hook.id ? 'Hide deliveries' : 'Deliveries' }}</button></div>
+              <p class="small-text faint">events: {{ hook.events }}</p>
+              <ul v-if="openHook === hook.id" class="deliveries list-clean">
+                <li v-if="deliveryError" class="error">{{ deliveryError }}</li>
+                <li v-else-if="loadingHook === hook.id" class="small-text faint">Loading…</li>
+                <li v-else-if="!deliveries[hook.id]?.length" class="small-text faint">No deliveries recorded yet. Each push tries this URL once.</li>
+                <li v-for="d in deliveries[hook.id] ?? []" :key="d.id">
+                  <span class="badge" :class="d.success ? 'ok' : 'bad'">{{ d.success ? 'delivered' : 'failed' }}</span>
+                  <span>{{ d.event }}</span>
+                  <span v-if="d.responseCode !== null">HTTP {{ d.responseCode }}</span>
+                  <span v-else class="why">{{ d.error }}</span>
+                  <span class="faint" style="margin-left: auto">{{ formatDate(d.createdAt) }}</span>
+                </li>
+              </ul>
+            </div>
             <button class="btn ghost tiny" type="button" :disabled="isReplica" @click="deleteWebhook(hook.id)">Delete</button>
           </li>
         </ul>
@@ -69,8 +84,8 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { api, type Collaborator, type Repo, type WebhookInfo } from '../../api'
-import { initials } from '../../format'
+import { api, type Collaborator, type Repo, type WebhookDelivery, type WebhookInfo } from '../../api'
+import { formatDate, initials } from '../../format'
 import { isReplica } from '../../site'
 import { toast, toastError } from '../../toast'
 
@@ -89,6 +104,10 @@ const collaborators = ref<Collaborator[]>([])
 const webhooks = ref<WebhookInfo[]>([])
 const newCollab = reactive({ username: '', role: 'WRITE' })
 const newHook = reactive({ url: '', events: 'push', secret: '' })
+const openHook = ref<number | null>(null)
+const deliveries = reactive<Record<number, WebhookDelivery[]>>({})
+const loadingHook = ref<number | null>(null)
+const deliveryError = ref('')
 
 async function loadAccess() {
   try { collaborators.value = await api.listCollaborators(props.owner, props.repoName); collabError.value = '' }
@@ -130,8 +149,19 @@ async function addWebhook() {
     toast('Webhook added', 'success')
   } catch (e) { hookError.value = e instanceof Error ? e.message : 'Could not add webhook' }
 }
+/** Opens or closes the delivery list of one hook. It is fetched on every open, so it shows the latest pushes. */
+async function toggleDeliveries(id: number) {
+  if (openHook.value === id) { openHook.value = null; return }
+  openHook.value = id
+  deliveries[id] = []
+  deliveryError.value = ''
+  loadingHook.value = id
+  try { deliveries[id] = await api.listWebhookDeliveries(props.owner, props.repoName, id) }
+  catch (e) { if (openHook.value === id) deliveryError.value = e instanceof Error ? e.message : 'Could not load deliveries' }
+  finally { if (loadingHook.value === id) loadingHook.value = null }
+}
 async function deleteWebhook(id: number) {
-  try { await api.deleteWebhook(props.owner, props.repoName, id); await loadAccess() }
+  try { await api.deleteWebhook(props.owner, props.repoName, id); delete deliveries[id]; await loadAccess() }
   catch (e) { hookError.value = e instanceof Error ? e.message : 'Could not delete webhook' }
 }
 

@@ -43,16 +43,16 @@ class QrScanScreenTest {
         assertNull(parsePairing("""{"type":"pocketgit-pair","url":"javascript:alert(1)","token":"t"}"""))
     }
 
-    @Test fun `the pairing code carries the primary's certificate fingerprint when it has one`() {
+    @Test fun `the pairing code carries the primary's public key when it has one`() {
         val fingerprint = "ab".repeat(32)
-        val withCert = parsePairingDetails(pairingPayload("https://10.0.2.15:8443", "tok", fingerprint))!!
-        assertEquals("https://10.0.2.15:8443", withCert.url)
-        assertEquals("tok", withCert.token)
-        assertEquals(fingerprint, withCert.cert)
-        // An HTTP primary has no certificate to pin.
-        assertNull(parsePairingDetails(pairingPayload("http://10.0.2.15:8080", "tok"))!!.cert)
+        val withPin = parsePairingDetails(pairingPayload("https://10.0.2.15:8443", "tok", fingerprint))!!
+        assertEquals("https://10.0.2.15:8443", withPin.url)
+        assertEquals("tok", withPin.token)
+        assertEquals(fingerprint, withPin.pin)
+        // An HTTP primary has no key to pin.
+        assertNull(parsePairingDetails(pairingPayload("http://10.0.2.15:8080", "tok"))!!.pin)
         // Only a well-formed digest is pinned; anything else would lock the replica out.
-        assertNull(parsePairingDetails("""{"type":"pocketgit-pair","url":"https://x","token":"t","cert":"nope"}""")!!.cert)
-        assertEquals(fingerprint, parsePairingDetails("""{"type":"pocketgit-pair","url":"https://x","token":"t","cert":"${fingerprint.uppercase()}"}""")!!.cert)
+        assertNull(parsePairingDetails("""{"type":"pocketgit-pair","url":"https://x","token":"t","pin":"nope"}""")!!.pin)
+        assertEquals(fingerprint, parsePairingDetails("""{"type":"pocketgit-pair","url":"https://x","token":"t","pin":"${fingerprint.uppercase()}"}""")!!.pin)
     }
 }

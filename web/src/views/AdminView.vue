@@ -21,6 +21,7 @@
         <div class="data-pair"><span>Web URL</span><strong>{{ server.localUrl }}</strong></div>
         <div class="data-pair"><span>HTTP port</span><strong>{{ server.httpPort }}</strong></div>
         <div class="data-pair"><span>SSH port</span><strong>{{ server.sshPort }}</strong></div>
+        <div v-if="server.sshHostKeyFingerprint" class="data-pair"><span>SSH host key</span><strong class="mono" style="overflow-wrap: anywhere">{{ server.sshHostKeyFingerprint }}</strong></div>
         <div class="data-pair"><span>HTTPS</span><strong>{{ server.httpsEnabled ? 'enabled (self-signed)' : 'off' }}</strong></div>
         <div class="data-pair"><span>Sync interval</span><strong>{{ server.syncIntervalMinutes }} min</strong></div>
         <div class="data-pair"><span>Version</span><strong>{{ server.version }}</strong></div>
@@ -41,7 +42,7 @@
             <p class="eyebrow">Pairing details · shown until you leave</p>
             <div class="data-pair"><span>Primary URL</span><strong>{{ pairing.url }}</strong></div>
             <div class="data-pair" style="margin-top: 8px"><span>Token</span><strong class="mono" style="overflow-wrap: anywhere">{{ pairing.token }}</strong></div>
-            <div v-if="pairing.cert" class="data-pair" style="margin-top: 8px"><span>Certificate (SHA-256)</span><strong class="mono" style="overflow-wrap: anywhere">{{ pairing.cert }}</strong></div>
+            <div v-if="pairing.pin" class="data-pair" style="margin-top: 8px"><span>Public key (SHA-256)</span><strong class="mono" style="overflow-wrap: anywhere">{{ pairing.pin }}</strong></div>
             <div class="form-actions"><button class="btn secondary small" type="button" @click="copyPairing">Copy URL + token</button><button class="btn ghost small" type="button" @click="pairing = null">Dismiss</button></div>
           </div>
           <div v-if="peers.length" class="stack" style="gap: 8px; margin-top: 14px">

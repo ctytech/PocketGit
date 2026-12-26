@@ -81,7 +81,7 @@ fun Route.orgRoutes(s: ServerServices) {
                 if (s.db.repos().byOwnerOrgAndName(org.id, body.name) != null) {
                     return@post call.respond(HttpStatusCode.Conflict, ErrorDto("Repository ${body.name} already exists"))
                 }
-                // An unknown value used to fall back to public.
+                // Refused rather than widened to public.
                 val visibility = parseVisibility(body.visibility)
                     ?: return@post call.respond(HttpStatusCode.BadRequest, ErrorDto("Visibility must be public or private"))
                 try {

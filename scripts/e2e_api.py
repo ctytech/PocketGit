@@ -21,6 +21,7 @@ import io
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -371,6 +372,13 @@ threading.Thread(target=hook_srv.serve_forever, daemon=True).start()
 hook_url = "http://%s:%d/hook" % (EMU_HOST, hook_port)
 hook = admin.req("POST", "/repos/%s/%s/webhooks" % (ADMIN, pub),
                  json_body={"url": hook_url, "events": ["push"], "secret": "s3cr3t"}, expect=(201,)).json()
+# A second hook that nobody answers: its delivery must be recorded as failed, with the reason.
+dead_probe = socket.socket()
+dead_probe.bind(("127.0.0.1", 0))
+dead_port = dead_probe.getsockname()[1]
+dead_probe.close()
+dead = admin.req("POST", "/repos/%s/%s/webhooks" % (ADMIN, pub),
+                 json_body={"url": "http://%s:%d/dead" % (EMU_HOST, dead_port), "events": ["push"]}, expect=(201,)).json()
 git(["-C", wt, "pull", "-q", "--rebase", "origin", "main"])
 commit_all(wt, "hook.txt", "trigger hook\n", "trigger webhook")
 git(["-C", wt, "push", "-q", "origin", "main"])
@@ -385,7 +393,33 @@ if received:
     sig = lower.get("x-pocketgit-signature", "")
     expected_sig = "sha256=" + hmac.new(b"s3cr3t", body, hashlib.sha256).hexdigest()
     check(sig == expected_sig, "webhook HMAC signature valid")
+
+
+def deliveries_of(hook_id):
+    # A delivery is recorded once its attempt is over, just after the push returns.
+    path = "/repos/%s/%s/webhooks/%d/deliveries" % (ADMIN, pub, hook_id)
+    for _ in range(50):
+        rows = admin.req("GET", path).json()
+        if rows:
+            return rows
+        time.sleep(0.1)
+    return []
+
+
+live = deliveries_of(hook["id"])
+check(len(live) == 1 and live[0]["event"] == "push" and live[0]["success"] is True
+      and live[0]["responseCode"] == 200 and live[0]["error"] is None and live[0]["payloadBytes"] > 0,
+      "successful webhook delivery is recorded")
+failed = deliveries_of(dead["id"])
+check(len(failed) == 1 and failed[0]["success"] is False and failed[0]["responseCode"] is None
+      and bool(failed[0]["error"]), "failed webhook delivery records the reason: %r" % (failed[:1]))
+check(len(admin.req("GET", "/repos/%s/%s/webhooks/%d/deliveries?limit=abc" % (ADMIN, pub, hook["id"])).json()) == 1,
+      "deliveries limit that is not a number falls back to the default")
+check(bob.req("GET", "/repos/%s/%s/webhooks/%d/deliveries" % (ADMIN, pub, hook["id"]),
+              expect=(403,)).status_code == 403, "webhook deliveries require manage access")
+admin.req("GET", "/repos/%s/%s/webhooks/99999999/deliveries" % (ADMIN, pub), expect=(404,))
 admin.req("DELETE", "/repos/%s/%s/webhooks/%d" % (ADMIN, pub, hook["id"]), expect=(204,))
+admin.req("DELETE", "/repos/%s/%s/webhooks/%d" % (ADMIN, pub, dead["id"]), expect=(204,))
 hook_srv.shutdown()
 
 # --- forks, cross-repo PR, sync upstream --------------------------------

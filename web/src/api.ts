@@ -57,6 +57,8 @@ export interface ReleaseAsset { id: number; filename: string; sizeBytes: number;
 export interface LfsObject { oid: string; size: number; createdAt: number }
 export interface LfsStatus { objects: LfsObject[]; totalBytes: number; limitBytes: number }
 export interface WebhookInfo { id: number; repoId: number; url: string; events: string; enabled: boolean; createdAt: number }
+/** One delivery attempt. `responseCode` is null when the receiver could not be reached; `error` then says why. */
+export interface WebhookDelivery { id: number; event: string; success: boolean; responseCode: number | null; error: string | null; payloadBytes: number; createdAt: number }
 export interface Collaborator { userId: number; username: string; role: string }
 
 export interface StorageStats {
@@ -66,16 +68,19 @@ export interface ServerStatus {
   running: boolean; httpPort: number; httpsEnabled: boolean; sshPort: number
   serverRole: string; syncIntervalMinutes: number; storagePath: string
   version: string; localUrl: string; storage?: StorageStats | null
+  /** `SHA256:…` of the SSH host key, which is created on first use. Null only when it cannot be read or written. */
+  sshHostKeyFingerprint?: string | null
 }
 export interface HealthInfo {
   ok: boolean; version: string; serverName: string; role: 'PRIMARY' | 'REPLICA'
   httpPort: number; sshPort: number; httpsEnabled: boolean
+  sshHostKeyFingerprint?: string | null
 }
 export interface TokenInfo { id: number; name: string; prefix: string; createdAt: number; lastUsedAt: number | null }
 export interface SshKeyInfo { id: number; title: string; publicKey: string; fingerprint: string; createdAt: number }
 export interface BackupPeer { id: number; label: string; url: string; pairedAt: number; lastSyncAt: number | null; lastSyncOk: boolean | null }
-/** `cert` is the SHA-256 of the primary's HTTPS certificate, which replicas pin. Null over HTTP. */
-export interface PairingInfo { url: string; token: string; cert?: string | null }
+/** `pin` is the SHA-256 of the primary's HTTPS public key, which a replica pins. Null over HTTP. */
+export interface PairingInfo { url: string; token: string; pin?: string | null }
 export interface InviteInfo { id: number; createdBy: number; createdAt: number; expiresAt: number; usedBy: number | null }
 
 /** One file of a diff. `truncated`: the server cut the patch at its size limit. */
@@ -208,6 +213,8 @@ export const api = {
     request<WebhookInfo>(`/repos/${owner}/${repo}/webhooks`, { method: 'POST', body: JSON.stringify(body) }),
   deleteWebhook: (owner: string, repo: string, id: number) =>
     request<void>(`/repos/${owner}/${repo}/webhooks/${id}`, { method: 'DELETE' }),
+  listWebhookDeliveries: (owner: string, repo: string, id: number) =>
+    request<WebhookDelivery[]>(`/repos/${owner}/${repo}/webhooks/${id}/deliveries`),
 
   listOrgs: () => request<Org[]>('/orgs'),
   createOrg: (body: { name: string; description: string }) => request<Org>('/orgs', { method: 'POST', body: JSON.stringify(body) }),

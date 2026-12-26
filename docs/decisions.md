@@ -151,6 +151,23 @@ development, decisions), and are written in English.
 the same commit. `scripts/check_docs.py` checks the tracked files only, so a
 link to a local-only page fails.
 
+## D-012 — Replicas pin the primary's key, not its certificate
+
+**Context:** A self-signed certificate must be reissued when the phone's
+addresses change or it nears expiry. A replica that pinned the certificate
+itself needed pairing again after every reissue, and a certificate that named
+no phone address could not be verified by git at all.
+
+**Decision:** One key pair per install signs a ten-year root and a server
+certificate issued by it, which names `localhost`, loopback and the phone's
+IPv4 addresses. The server certificate is reissued whenever the addresses
+change; the root and the key stay, and only an unreadable keystore gets a new
+key. The pairing QR carries the SHA-256 of that key, and a replica pins it.
+
+**Consequences:** A primary keeps its replicas across network changes, and a
+client that saved the certificate chain keeps verifying after a reissue. A
+reinstall or cleared storage means pairing again, since that is a new key.
+
 ## Deliberate non-goals
 
 PocketGit is for one developer on a LAN or a private VPN. These are

@@ -275,6 +275,9 @@ input[type="file"]::file-selector-button { border: 1px solid var(--line-strong);
 .list-row { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; padding: 12px 0; border-bottom: 1px solid var(--line); }
 .list-row:last-child { border-bottom: 0; padding-bottom: 0; }
 .list-row:first-child { padding-top: 0; }
+.deliveries { margin-top: 8px; padding: 10px 12px; border-radius: var(--r-sm); background: rgba(255,255,255,.03); display: grid; gap: 6px; }
+.deliveries li { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; font-size: .78rem; color: var(--muted); }
+.deliveries .why { color: var(--bad); overflow-wrap: anywhere; }
 .repo-card { display: flex; flex-direction: column; gap: 10px; min-width: 0; color: inherit; text-decoration: none; transition: transform .16s ease, border-color .16s ease, background .16s ease; }
 .repo-card:hover { transform: translateY(-2px); border-color: rgba(196,181,253,.3); color: inherit; background: linear-gradient(150deg, rgba(255,255,255,.085), rgba(255,255,255,.03)); }
 .repo-name { font-weight: 640; font-size: .96rem; letter-spacing: -.01em; overflow-wrap: anywhere; }

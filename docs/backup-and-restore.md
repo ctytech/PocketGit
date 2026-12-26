@@ -68,7 +68,9 @@ If the first sync fails, the phone stays PRIMARY with its own data and
 reports **Pairing failed**. Nothing is half-paired: fix the address or token
 and try again.
 
-The QR payload is `{ "type": "pocketgit-pair", "url": "…", "token": "…", "cert": "…" }`.
+The QR payload is `{ "type": "pocketgit-pair", "url": "…", "token": "…", "pin": "…" }`;
+`pin` is the SHA-256 of the primary's HTTPS public key and is absent when the
+primary serves HTTP.
 Unrelated QR codes are ignored and the scanner keeps looking. Camera
 permission is requested on first use; use the manual fields if it is denied.
 
@@ -148,12 +150,13 @@ Never keep two phones in PRIMARY role for the same data.
 - A backup token reads the snapshot, which contains users, password hashes,
   PAT hashes, SSH public keys, issues and repository data. Treat the QR code
   and the token like a password.
-- Sync over HTTPS pins the primary's certificate. The pairing QR carries its
-  SHA-256; a manual URL and token pairing trusts the certificate it sees on
-  the first successful sync and refuses any other from then on. If the primary
-  generates a new certificate — after a reinstall or cleared storage — pair
-  again. Over plain HTTP nothing is authenticated; use a private VPN for
-  remote pairs.
+- Sync over HTTPS pins the primary's public key. The pairing QR carries its
+  SHA-256; a manual URL and token pairing trusts the key it sees on the first
+  successful sync and refuses any other from then on. The primary reissues its
+  certificate with the same key when its address changes, so a replica stays
+  paired across network changes. If the primary gets a new key — after a
+  reinstall or cleared storage — pair again. Over plain HTTP nothing is
+  authenticated; use a private VPN for remote pairs.
 - A paired device holds the full mirror, so protect it like the primary.
 - Revocation is immediate at the primary, but it cannot erase bytes already
   copied.
@@ -167,9 +170,8 @@ Never keep two phones in PRIMARY role for the same data.
 - **Last sync failed:** open **Logs** for the message. Confirm the token is
   still in the primary's device list, the primary is running and its address
   still matches.
-- **"The primary's HTTPS certificate changed":** the primary generates a new
-  certificate after a reinstall or cleared storage. Generate a new pairing
-  code there and scan it.
+- **"The primary's HTTPS key changed":** the primary has a new key, after a
+  reinstall or cleared storage. Generate a new pairing code there and scan it.
 - **Sessions are gone on the replica:** expected. A snapshot import clears
   sessions; sign in again.
 - **Storage differs from the primary:** check the replica for a failed last

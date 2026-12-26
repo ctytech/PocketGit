@@ -29,6 +29,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.net.Inet4Address
+import java.net.InetAddress
 import java.net.NetworkInterface
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.cancellation.CancellationException
@@ -86,8 +87,11 @@ class ServerServices(
     /** Post-push bookkeeping, shared by the HTTP and SSH transports. */
     val pushHandler = PushHandler(this)
 
-    /** SHA-256 of the HTTPS certificate in use, offered to replicas in the pairing QR code. */
-    var certificateFingerprint: suspend () -> String? = { null }
+    /** SHA-256 of the HTTPS public key in use, offered to replicas in the pairing QR code. */
+    var pairingPin: suspend () -> String? = { null }
+
+    /** Fingerprint of the SSH host key, for a client to check on first connect. */
+    var sshHostKeyFingerprint: suspend () -> String? = { null }
 
     suspend fun settings(): SettingsDao = db.settings()
     suspend fun serverRole(): ServerRole = db.settings().serverRole()
@@ -276,10 +280,34 @@ private fun findLocalIpAddress(): String {
     return "127.0.0.1"
 }
 
+/**
+ * The IPv4 addresses clients can reach this phone on: Wi-Fi, Ethernet and
+ * VPN interfaces. Cellular and peer-to-peer links are left out: their
+ * addresses change often and nobody reaches the server through them.
+ */
+internal fun servingAddresses(): List<InetAddress> = try {
+    val out = mutableListOf<InetAddress>()
+    for (iface in NetworkInterface.getNetworkInterfaces()) {
+        if (!iface.isUp || iface.isLoopback) continue
+        val name = iface.name
+        if (name.startsWith("rmnet") || name.startsWith("ccmni") || name.startsWith("radio") ||
+            name.startsWith("p2p") || name.startsWith("dummy")
+        ) continue
+        for (addr in iface.inetAddresses) {
+            if (addr is Inet4Address && !addr.isLinkLocalAddress) out += addr
+        }
+    }
+    out
+} catch (_: Exception) {
+    emptyList()
+}
+
 // How soon after start a paired replica syncs; gives Wi-Fi a moment to come up.
 private const val FIRST_SYNC_DELAY_MS = 5_000L
 // The sync loop wakes this often, so a changed interval applies within one tick.
 private const val SYNC_TICK_MS = 30_000L
+// Without an address change the certificate is checked this often, for expiry.
+private const val CERTIFICATE_RECHECK_MS = 24L * 60 * 60 * 1000
 // SQLite binds each id in an IN clause separately; stay well under its limit.
 private const val QUERY_CHUNK = 400
 private const val ACTIVITY_LIMIT = 100
@@ -297,7 +325,7 @@ class PocketGitServer(
     private val certPassword: CharArray = "pocketgit".toCharArray(),
 ) {
     private var engine: EmbeddedServer<*, *>? = null
-    private var tlsProxy: TlsProxy? = null
+    @Volatile private var tlsProxy: TlsProxy? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _running = MutableStateFlow(false)
     val running = _running.asStateFlow()
@@ -305,6 +333,10 @@ class PocketGitServer(
     // One start or stop at a time: a stop that lands during a start waits
     // for it and then really shuts the engine down.
     private val lifecycle = Mutex()
+    // Start and the sync loop both may rewrite the keystore; one at a time.
+    private val certificateLock = Mutex()
+    private var lastAddresses: List<InetAddress>? = null
+    private var lastCertificateCheck = 0L
 
     private suspend fun onPush(actorId: Long, repoId: Long, owner: String, repo: String, summary: String) =
         services.pushHandler.handle(actorId, repoId, owner, repo, summary)
@@ -322,7 +354,9 @@ class PocketGitServer(
         var started: EmbeddedServer<*, *>? = null
         var proxy: TlsProxy? = null
         try {
-            if (useHttps) CertGenerator.ensureValidKeystore(certFile, certPassword, settings.serverName())
+            if (useHttps) certificateLock.withLock {
+                CertGenerator.ensureValidKeystore(certFile, certPassword, settings.serverName(), servingAddresses())
+            }
             // HTTPS: Ktor binds loopback only and a JDK TLS proxy terminates
             // TLS on the public port (see TlsProxy).
             val loopbackPort = LOOPBACK_PORT
@@ -394,6 +428,7 @@ class PocketGitServer(
             var lastAttempt = services.db.settings().get(SettingsKeys.BACKUP_LAST_SYNC_AT)?.toLongOrNull() ?: 0L
             while (isActive) {
                 val settings = services.db.settings()
+                refreshCertificate(settings)
                 val interval = settings.syncIntervalMinutes() * 60_000L
                 val now = System.currentTimeMillis()
                 if (now - lastAttempt >= interval) {
@@ -402,6 +437,34 @@ class PocketGitServer(
                 }
                 delay(SYNC_TICK_MS)
             }
+        }
+    }
+
+    /**
+     * Reissues the HTTPS certificate, keeping its key, when the phone gained
+     * an address it does not name. After a reboot the server regularly starts
+     * before Wi-Fi has an address, and a moved phone has a new one; either
+     * way a client connecting by address could not otherwise verify. The
+     * proxy serves the new certificate from its next connection.
+     */
+    private suspend fun refreshCertificate(settings: SettingsDao) {
+        if (!settings.httpsEnabled() || tlsProxy == null) return
+        val now = System.currentTimeMillis()
+        val addresses = servingAddresses()
+        if (addresses == lastAddresses && now - lastCertificateCheck < CERTIFICATE_RECHECK_MS) return
+        lastAddresses = addresses
+        lastCertificateCheck = now
+        // A failed write (full disk) must not take the sync loop down with it;
+        // the old certificate keeps serving and the next check retries.
+        val replaced = certificateLock.withLock {
+            bestEffort { CertGenerator.ensureValidKeystore(certFile, certPassword, settings.serverName(), addresses) }
+        }
+        if (replaced == null) {
+            services.logBuffer.log("ERROR", "Could not reissue the HTTPS certificate; the existing one stays in use")
+        } else if (replaced) {
+            tlsProxy?.certificateReplaced()
+            val named = addresses.joinToString { it.hostAddress ?: "" }
+            services.logBuffer.log("INFO", "HTTPS certificate issued for this phone's addresses: $named")
         }
     }
 
@@ -469,8 +532,7 @@ class PocketGitServer(
                 val user = call.requireUser(services)
                 val followingOnly = call.request.queryParameters["scope"] == "following"
                 // One permission read and one pass over three small tables,
-                // however many repositories or events there are. This used to
-                // query per repository and three times per event.
+                // however many repositories or events there are.
                 val access = services.auth.accessIndex(user)
                 val watched = if (followingOnly) {
                     services.db.watches().byUser(user.id).mapTo(HashSet()) { it.repoId }

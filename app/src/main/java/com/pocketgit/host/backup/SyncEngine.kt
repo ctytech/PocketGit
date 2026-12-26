@@ -92,8 +92,10 @@ class SyncEngine(
     /**
      * HTTPS is optional and uses a self-signed certificate generated on the
      * primary, which no system trust store holds. Instead of trusting
-     * anything that answers, the channel accepts exactly the certificate
-     * the pairing code named, or the one the first sync saw.
+     * anything that answers, the channel accepts only a certificate signed
+     * by the key the pairing code named, or the one the first sync saw. The
+     * host name is not checked: the primary is reached by whatever address
+     * it has, and the key is what authenticates it.
      */
     private val primaryTrust = PinnedTrustManager()
 
@@ -247,11 +249,10 @@ class SyncEngine(
         val base = primaryUrl.trimEnd('/')
         val selfUrl = replicaSelfUrl()
         val settings = db.settings()
-        // Only an HTTPS primary presents a certificate to pin.
-        primaryTrust.pinned = settings.get(SettingsKeys.BACKUP_PRIMARY_CERT)?.takeIf { it.isNotBlank() }
+        // Only an HTTPS primary presents a key to pin.
+        primaryTrust.pinned = settings.get(SettingsKeys.BACKUP_PRIMARY_PIN)?.takeIf { it.isNotBlank() }
         primaryTrust.learned = null
-        val snapshotJson = httpGetBytes("$base/backup/v1/snapshot", token, selfUrl)
-            ?.toString(Charsets.UTF_8) ?: error("Snapshot request failed")
+        val snapshotJson = httpGetBytes("$base/backup/v1/snapshot", token, selfUrl).toString(Charsets.UTF_8)
         val snap = SnapshotJson.decodeFromString<SnapshotDto>(snapshotJson)
 
         // Resolve owners from the snapshot, not the local DB: a fresh
@@ -286,8 +287,8 @@ class SyncEngine(
             check(dest.isFile && dest.length() == obj.size) { "LFS object ${obj.oid} has the wrong size" }
         }
         removeStaleData(snap, ::ownerOf)
-        // A first sync over HTTPS learned the primary's certificate; from now on only it is trusted.
-        primaryTrust.learned?.let { settings.put(SettingEntity(SettingsKeys.BACKUP_PRIMARY_CERT, it)) }
+        // A first sync over HTTPS learned the primary's public key; from now on only it is trusted.
+        primaryTrust.learned?.let { settings.put(SettingEntity(SettingsKeys.BACKUP_PRIMARY_PIN, it)) }
         return snap.repos.size
     }
 
@@ -338,8 +339,8 @@ class SyncEngine(
         }
     }
 
-    /** GET with the pairing token; null on a non-2xx status, throws on a transport failure. */
-    private fun httpGetBytes(url: String, token: String, replicaUrl: String?): ByteArray? {
+    /** GET with the pairing token. Throws on a transport failure or a non-2xx status, naming the status. */
+    private fun httpGetBytes(url: String, token: String, replicaUrl: String?): ByteArray {
         var conn: HttpURLConnection? = null
         try {
             conn = openConnection(url, SNAPSHOT_TIMEOUT_MS)
@@ -347,10 +348,14 @@ class SyncEngine(
             conn.setRequestProperty(REPLICA_NAME_HEADER, deviceName)
             if (replicaUrl != null) conn.setRequestProperty(REPLICA_URL_HEADER, replicaUrl)
             if (conn.responseCode !in 200..299) {
-                android.util.Log.w("PocketGit", "Replica sync HTTP ${conn.responseCode} for $url")
-                return null
+                // This text reaches the replica's log, where the status tells a revoked
+                // token (401) from an unreachable or broken primary.
+                throw IOException("The primary answered HTTP ${conn.responseCode} to $url")
             }
             return conn.inputStream.use { it.readBytes() }
+        } catch (e: IOException) {
+            android.util.Log.e("PocketGit", "Replica sync request failed: $url", e)
+            throw e
         } catch (t: Throwable) {
             android.util.Log.e("PocketGit", "Replica sync request failed: $url", t)
             throw IOException("${t.javaClass.simpleName}: ${t.message ?: "HTTP request failed"}", t)

@@ -26,15 +26,22 @@ both it and the repository name match regardless of case.
   accepts the Bearer form.
 - Let git prompt for the credential or use a credential helper. A credential
   embedded in the URL ends up in shell history.
-- HTTPS presents the phone's self-signed certificate. Browsers let you
-  continue past the warning. Git cannot verify that certificate on the
-  phone's address and refuses the connection; for a one-off on a trusted
-  network disable verification for that command only. Prefer a private VPN
-  whenever the traffic matters.
+- HTTPS presents a certificate signed by the phone's own root. Browsers let
+  you continue past the warning. Git refuses it until the root is trusted:
+  save the chain once and pass it to git as the CA.
 
   ```sh
-  GIT_SSL_NO_VERIFY=true git clone https://<phone-ip>:8080/<owner>/<repo>.git
+  openssl s_client -showcerts -connect <phone-ip>:8080 </dev/null 2>/dev/null \
+    | awk '/BEGIN CERTIFICATE/, /END CERTIFICATE/' > pocketgit.pem
+  git -c http.sslCAInfo=pocketgit.pem clone https://<phone-ip>:8080/<owner>/<repo>.git
   ```
+
+  Save the whole chain, not just the first certificate: the server
+  certificate is reissued whenever the phone's address changes, and the root
+  in the file is what keeps validating it. Do this on a network you trust:
+  nothing proves that the first chain you see is the phone's. For a one-off
+  on a trusted network, `GIT_SSL_NO_VERIFY=true` skips verification for that
+  command only. A private VPN is the alternative whenever the traffic matters.
 
 - A backup **pairing token** is read-only. It works for `git fetch`, snapshot
   and LFS downloads, never for a push, and it is not a user credential.
@@ -53,7 +60,10 @@ both it and the repository name match regardless of case.
 The SSH server accepts a password or a registered public key and runs only
 `git-upload-pack` and `git-receive-pack`; keys are matched by a stored
 fingerprint. The host key is generated on the phone and kept in its private
-storage: SSH clients trust it on first use and warn if it ever changes.
+storage: SSH clients trust it on first use and warn if it ever changes. Its
+SHA-256 fingerprint is shown on the phone under **Settings → Network**, on
+the web admin page and in `GET /api/v1/health`; compare it when SSH asks you
+to confirm a new host.
 
 ## Everyday git flow
 
@@ -135,7 +145,10 @@ when a secret is set, the body is signed with HMAC-SHA256 in
 
 The server follows no redirects, keeps the latest 50 deliveries per hook
 without retrying failures, and never lets a slow or failing receiver hold up a
-push. There is no page or endpoint to list deliveries.
+push. Each delivery is recorded with its status code, or with the reason the
+receiver could not be reached. **Deliveries** under a hook in the web UI
+lists them, and `GET /api/v1/repos/{owner}/{repo}/webhooks/{id}/deliveries`
+returns them.
 
 ## What is not a git workflow here
 

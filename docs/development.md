@@ -51,7 +51,7 @@ web/src/
 
 scripts/
   check_docs.py           link and anchor check for the tracked documentation
-  e2e_api.py              105-check API/git/LFS/backup suite against an emulator
+  e2e_api.py              109-check API/git/LFS/backup suite against an emulator
   generate_notices.py     THIRD_PARTY_NOTICES.md from the resolved dependencies
   notices/                upstream NOTICE and license files the artifacts lack
   verify.sh               notices check plus a look inside the built APK

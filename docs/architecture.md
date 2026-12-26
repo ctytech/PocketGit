@@ -89,7 +89,7 @@ points at: a bare repository without its default branch has nothing to clone.
 
 Ktor 3.0.3 exposes no `ssl()` connector here. In HTTPS mode Ktor binds
 `127.0.0.1:18080`; a pure-JDK `TlsProxy` terminates TLS on the configured
-port with a generated PKCS12 certificate and pumps both directions
+port with a generated PKCS12 keystore and pumps both directions
 concurrently — HTTP is full-duplex, so pumping one direction at a time
 deadlocks an exchange.
 
@@ -99,12 +99,25 @@ which also serves request handlers and streamed bodies. `stop()` closes the
 listener and every tracked socket, because cancelling threads alone never
 unblocks a socket read. A handshake that never starts times out after 30 s.
 
-`CertGenerator` writes the keystore atomically. The certificate carries a
+`CertGenerator` writes the keystore atomically. One key pair per install
+signs two certificates: a root (`PocketGit Root`, valid for ten years) and a
+server certificate issued by it. The server certificate carries a
 `subjectAltName` extension — browsers match the host against it, never the
-CN — naming the server (`PocketGit`), `localhost` and `127.0.0.1`. At start
-the keystore is replaced when it is unreadable or within 30 days of expiry.
-The phone's own address is not in the certificate; see the
-[Security model](security.md#transport).
+CN — naming the server (`PocketGit`), `localhost`, both loopback addresses and
+every IPv4 address the phone serves on (Wi-Fi, Ethernet, VPN). A client that
+trusts the root can verify a connection made by any of them.
+
+The server certificate is reissued when the keystore is unreadable, does not
+name an address the phone now has, was written for another server name, or is
+within 30 days of expiry; a root in its last month is replaced as well. At
+start every case is checked; the sync loop then compares the address list on
+each 30 s tick and rechecks the rest every 24 h — a phone often starts before
+Wi-Fi has an address. The key pair stays, and so does the root until it nears
+expiry: replicas that pin the key stay paired, and a client that saved the
+chain keeps verifying. Only an unreadable keystore gets a new key. The proxy
+picks up the new certificate on its next connection, and connections that are
+already open keep their session. A certificate names at most 32 addresses,
+the current ones first.
 
 ## Storage and data
 
@@ -114,7 +127,7 @@ All data is inside Android's app-private `filesDir`:
 filesDir/repos/<owner>/<repo>.git/          bare JGit repositories
 filesDir/release-assets/<repoId>/<releaseId>/…  uploaded release assets
 filesDir/lfs/<repoId>/<oid>                 Git LFS objects (SHA-256, hex id)
-filesDir/pocketgit.db                       Room metadata (schema v3)
+filesDir/pocketgit.db                       Room metadata (schema v4)
 ```
 
 JGit needs real `java.io.File` paths, so this is the single working store.
@@ -124,16 +137,17 @@ clear-data deletes every hosted byte; a replica and a ZIP download are the
 copy mechanisms. Repository deletion removes its git directory, its LFS rows
 and files and its release-asset directory.
 
-**Room schema version 3** holds the account, repository, issue, pull request,
+**Room schema version 4** holds the account, repository, issue, pull request,
 release and webhook tables; organizations and teams; stars, follows and
 activity; and:
 
 - `lfs_objects (repoId, oid, size, createdAt)` with a composite primary key;
 - `backup_peers.token`, the raw per-device token, used only to notify that
   replica;
-- `backup_peers.tokenHash`, the SHA-256 used to validate it.
+- `backup_peers.tokenHash`, the SHA-256 used to validate it;
+- `webhook_deliveries.error`, why a delivery did not reach its receiver.
 
-Migrations from schema versions 1 and 2 are shipped.
+Migrations from schema versions 1, 2 and 3 are shipped.
 `fallbackToDestructiveMigration()` is wired in as the last resort for a
 database with no migration path: it discards every table, which is why a
 downgrade is unsupported.
@@ -223,9 +237,10 @@ GET  /<owner>/<repo>.git/info/lfs/objects/<oid>
 writes. Promotion is manual.
 
 **Pairing.** Generating a code creates a new `backup_peers` row and a random
-token; the QR is `{type:"pocketgit-pair", url, token, cert}` (the URL uses
-`https://` when HTTPS is enabled; `cert` is the certificate's SHA-256, absent
-over HTTP; `localIpAddress()` prefers Wi-Fi/Ethernet over cellular). There is
+token; the QR is `{type:"pocketgit-pair", url, token, pin}` (the URL uses
+`https://` when HTTPS is enabled; `pin` is the SHA-256 of the primary's HTTPS
+public key, absent over HTTP; `localIpAddress()` prefers Wi-Fi/Ethernet over
+cellular). There is
 no expiry. Each device has its own token. Validation is a hash lookup in
 `backup_peers`; revocation deletes that row and takes effect immediately for
 snapshot, LFS and git upload-pack. `backup_peers` is never in a snapshot.
@@ -249,7 +264,7 @@ snapshot, LFS and git upload-pack. `backup_peers` is never in a snapshot.
 5. Download missing LFS objects via `/backup/v1/lfs/{repoId}/{oid}`, streamed
    to disk.
 6. Remove repositories, assets and LFS objects the primary no longer has,
-   and persist a certificate learned over HTTPS.
+   and persist the public key learned over HTTPS.
 
 **Timer and push notification.** The first snapshot request records the
 replica's URL and device name on its peer row. After each push, the primary
@@ -278,8 +293,8 @@ See [Backup and restore](backup-and-restore.md) for procedures and caveats.
 - **Information architecture:** Overview, Repositories, Activity,
   Organizations, Account, Server admin; repository tabs Files, Commits,
   Branches, Issues, Pull requests, Releases, Large files, Settings. Admin
-  network settings are read-only; backup device revocation is here and on the
-  phone.
+  network settings are read-only, and the page shows the SSH host key
+  fingerprint; backup device revocation is here and on the phone.
 - **Performance:** lazy route imports and async repo tab components; marked and
   DOMPurify are loaded by MarkdownView only. The Vite build emits gzip twins in
   `dist/precompressed` with a `.gzbin` suffix because Android aapt strips
@@ -304,7 +319,8 @@ See [Backup and restore](backup-and-restore.md) for procedures and caveats.
   Reusable primitives live in `ui/Theme.kt`; screens in `ui/Screens.kt`.
 - Four tabs: Server (status, URL, QR, SSH), Storage (usage breakdown, repo
   size list), Backup (role block, pairing QR, device revocation, replica form),
-  Settings (always-on, network, sync interval, access to subpages).
+  Settings (always-on, network with the SSH host key fingerprint, sync
+  interval, access to subpages).
   Subpages: Access & invites, Logs, QR scanner. There is no repository
   management on the phone.
 - `MainViewModel` observes StateFlows for server/storage/repos/peers/logs.
@@ -332,39 +348,43 @@ See [Backup and restore](backup-and-restore.md) for procedures and caveats.
   may separate the haves from `done`: it ends the negotiation round and JGit
   then answers with a bare ACK and no pack. Before each ref update the
   advertised objects are checked to be present locally.
-- The HTTPS sync channel pins the primary's certificate instead of trusting
-  anything that answers: the pairing QR carries its SHA-256 (`cert`), and a
-  manual pairing learns it on the first successful sync. See
+- The HTTPS sync channel pins the primary's public key instead of trusting
+  anything that answers: the pairing QR carries its SHA-256 (`pin`), and a
+  manual pairing learns it on the first successful sync. A reissued
+  certificate with the same key stays trusted. See
   [Security](security.md#transport).
 
 ## Known bounds
 
 - LAN/VPN only; no rate limiting, MFA, CA-issued TLS, PAT scopes, LFS locks,
   LFS over SSH, automatic failover, rename, or rich diff UI.
-- The HTTPS certificate names no phone address, so git clients cannot verify
-  it. The phone does not display its SSH host key fingerprint.
+- The HTTPS root is the phone's own and the certificate names IPv4 addresses
+  only. Each client has to be given the chain once, and a replica that paired
+  over HTTP learned the primary's key from the first device that answered.
 - Git LFS per-object limit 100 MiB; no total quota beyond disk.
 - Request limits (413 above): 2 MiB blob preview, 512 KiB per patch, 256 MiB
   web upload (1 GiB expanded), 512 MiB release asset, 1 GiB per git push.
 - Snapshot is a full metadata JSON plus repo/LFS fetch, not an encrypted
   backup archive.
-- Webhook only delivers `push`; deliveries have no UI or listing endpoint and
-  are not retried. In-memory logs keep 200 entries.
+- Webhook only delivers `push`; deliveries are listed per hook (the latest 50
+  are kept) and are not retried. In-memory logs keep 200 entries.
 - Full guidance: [Security](security.md) · [Operations](operations.md) ·
   [Design decisions](decisions.md).
 
 ## Verification
 
-The JVM suite has 96 tests: 95 pass, 1 is skipped unless its environment is
+The JVM suite has 106 tests: 105 pass, 1 is skipped unless its environment is
 configured. An integration test runs the real git routes on the embedded
 Netty engine with the real `git` CLI — clone, chunked push, default-branch
 protection — and drives the replica mirror against them for a full, an
-unchanged and an incremental sync.
+unchanged and an incremental sync. Real TLS sockets check the proxy, and the
+SSH host key fingerprint is compared with what `ssh-keygen` reports.
 
-The emulator suites exist but have not been run on the current build:
-`scripts/e2e_api.py`, the two-emulator sync, and the browser and
-phone-console checks. [Testing](testing.md) has the commands and the status
-of each layer.
+On an API 35 emulator the 109-check API/git suite, the upgrade from database
+schema 3 and the two-emulator sync over HTTPS pass; the browser pass, the
+reboot check, a real Git LFS round trip and an SSH clone were not run on the
+current build. [Testing](testing.md) has the commands and the status of each
+layer.
 
 ---
 

@@ -40,7 +40,7 @@ class Converters {
         TeamRepoEntity::class, StarEntity::class, WatchEntity::class, ActivityEntity::class,
         SettingEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = false,
 )
 @TypeConverters(Converters::class)
@@ -76,7 +76,7 @@ abstract class PocketGitDatabase : RoomDatabase() {
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
                     context.applicationContext, PocketGitDatabase::class.java, "pocketgit.db"
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3).fallbackToDestructiveMigration().build().also { instance = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).fallbackToDestructiveMigration().build().also { instance = it }
             }
 
         /** v1 -> v2: orgs/teams, forks, stars/watches/activity. Preserves all existing rows. */
@@ -107,6 +107,13 @@ abstract class PocketGitDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE backup_peers ADD COLUMN token TEXT NOT NULL DEFAULT ''")
                 db.execSQL("UPDATE backup_peers SET token = COALESCE((SELECT value FROM settings WHERE key = 'backup.pairing_token'), '') WHERE token = ''")
                 db.execSQL("CREATE TABLE IF NOT EXISTS `lfs_objects` (`repoId` INTEGER NOT NULL, `oid` TEXT NOT NULL, `size` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL, PRIMARY KEY(`repoId`, `oid`))")
+            }
+        }
+
+        /** v3 -> v4: why a webhook delivery failed, for the delivery history. Existing rows have none. */
+        val MIGRATION_3_4 = object : androidx.room.migration.Migration(3, 4) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE webhook_deliveries ADD COLUMN error TEXT")
             }
         }
     }
@@ -254,6 +261,9 @@ interface WebhookDao {
     @androidx.room.Query("DELETE FROM webhooks WHERE id = :id") suspend fun delete(id: Long)
     @androidx.room.Query("DELETE FROM webhooks WHERE repoId = :repoId") suspend fun deleteAll(repoId: Long)
     @androidx.room.Insert suspend fun insertDelivery(delivery: WebhookDeliveryEntity)
+    /** The newest [limit] delivery attempts of one hook, newest first. */
+    @androidx.room.Query("SELECT * FROM webhook_deliveries WHERE webhookId = :webhookId ORDER BY id DESC LIMIT :limit")
+    suspend fun deliveriesFor(webhookId: Long, limit: Int): List<WebhookDeliveryEntity>
     @androidx.room.Query("DELETE FROM webhook_deliveries WHERE webhookId = :webhookId") suspend fun deleteDeliveries(webhookId: Long)
     @androidx.room.Query("DELETE FROM webhook_deliveries WHERE webhookId IN (SELECT id FROM webhooks WHERE repoId = :repoId)") suspend fun deleteDeliveriesForRepo(repoId: Long)
     /** Keeps only the newest [keep] deliveries of one hook; the history is a diagnostics aid, not an audit log. */

@@ -3,15 +3,18 @@ package com.pocketgit.host.server
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.IOException
+import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.nio.file.Files
+import java.security.KeyStore
 import java.security.cert.X509Certificate
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
+import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
 import kotlin.concurrent.thread
 
@@ -97,6 +100,80 @@ class TlsProxyTest {
             // The port is free again.
             ServerSocket(listen).use { }
             idle.close()
+        } finally {
+            proxy.stop()
+            echo.close()
+            cert.delete()
+            cert.parentFile?.delete()
+        }
+    }
+
+    /**
+     * Opens a TLS connection the way a client that saved the served chain
+     * does: the platform validates the chain against [saved], and the
+     * certificate must name the address connected to.
+     */
+    private fun openTrusting(port: Int, saved: List<X509Certificate>, host: String = "127.0.0.1"): SSLSocket {
+        val trusted = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
+            load(null, null)
+            saved.forEachIndexed { i, certificate -> setCertificateEntry("pocketgit-$i", certificate) }
+        }
+        val managers = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
+            .apply { init(trusted) }.trustManagers
+        // A context of its own: a resumed session presents no certificate again.
+        val context = SSLContext.getInstance("TLS").apply { init(null, managers, null) }
+        val socket = context.socketFactory.createSocket(host, port) as SSLSocket
+        socket.soTimeout = 10_000
+        socket.sslParameters = socket.sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }
+        socket.startHandshake()
+        return socket
+    }
+
+    private fun served(socket: SSLSocket): X509Certificate = socket.session.peerCertificates.first() as X509Certificate
+
+    @Test fun `a client that saved the chain verifies by address, through a reissue, and not for another install`() {
+        val echo = Echo(ServerSocket(0))
+        val cert = Files.createTempDirectory("pocketgit-tls").toFile().resolve("server.p12")
+        val password = "secret".toCharArray()
+        CertGenerator.ensureValidKeystore(cert, password, "PocketGit", listOf(InetAddress.getByName("192.168.1.20")))
+        val listen = ServerSocket(0).use { it.localPort }
+        val proxy = TlsProxy(listenPort = listen, certFile = cert, certPassword = password, targetPort = echo.server.localPort)
+        try {
+            proxy.start()
+            val saved = CertGenerator.chain(CertGenerator.load(cert, password))
+            val open = openTrusting(listen, saved)
+            open.getOutputStream().write(7)
+            assertEquals(7, open.getInputStream().read())
+            // The device name names the loopback address too.
+            openTrusting(listen, saved, "localhost").close()
+
+            // The phone joined another network: reissued for the new address, under the same root and key.
+            CertGenerator.generate(cert, password, "PocketGit", listOf(InetAddress.getByName("10.0.0.8")), CertGenerator.load(cert, password))
+            proxy.certificateReplaced()
+            val second = CertGenerator.chain(CertGenerator.load(cert, password))
+            assertFalse(second[0].encoded.contentEquals(saved[0].encoded))
+
+            val next = openTrusting(listen, saved)
+            assertArrayEquals("the next connection presents the new certificate", second[0].encoded, served(next).encoded)
+            next.getOutputStream().write(9)
+            assertEquals(9, next.getInputStream().read())
+
+            // The connection opened before the replacement is not interrupted.
+            open.getOutputStream().write(8)
+            assertEquals(8, open.getInputStream().read())
+
+            // Another install's chain does not vouch for this phone.
+            val other = Files.createTempDirectory("pocketgit-tls").toFile().resolve("other.p12")
+            try {
+                CertGenerator.ensureValidKeystore(other, password, "PocketGit", listOf(InetAddress.getByName("127.0.0.1")))
+                val refused = runCatching { openTrusting(listen, CertGenerator.chain(CertGenerator.load(other, password))) }
+                assertTrue("accepted with another install's chain: $refused", refused.exceptionOrNull() is IOException)
+            } finally {
+                other.delete()
+                other.parentFile?.delete()
+            }
+            open.close()
+            next.close()
         } finally {
             proxy.stop()
             echo.close()

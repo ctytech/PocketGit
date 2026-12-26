@@ -1,6 +1,7 @@
 package com.pocketgit.host.server
 
 import com.pocketgit.host.git.GitService
+import com.pocketgit.host.util.SshFingerprints
 import kotlinx.coroutines.runBlocking
 import org.apache.sshd.server.ExitCallback
 import org.apache.sshd.server.SshServer
@@ -19,6 +20,7 @@ import kotlin.coroutines.cancellation.CancellationException
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
+import java.security.KeyPair
 
 /**
  * What one SSH session may do with one repository. [owner] and [repo] are
@@ -33,6 +35,68 @@ data class SshRepoAccess(
     val canView: Boolean,
     val canWrite: Boolean,
 )
+
+/**
+ * Registers what sshd needs to read, write and generate keys. Android has no
+ * javax.management, so sshd's reflective provider discovery is not used, and
+ * its built-in "BC" provider lacks the curves sshd wants.
+ */
+private fun registerSshdProviders() {
+    // Android ships a limited "BC" provider (com.android.org.bouncycastle)
+    // that lacks X25519/SHA-256 services sshd needs. Replace it with the
+    // real BouncyCastle provider bundled with this app (also shared with
+    // HTTPS certificate generation so provider order does not matter).
+    CertGenerator.ensureProviderRegistered()
+    org.apache.sshd.common.util.security.SecurityUtils.registerSecurityProvider(
+        org.apache.sshd.common.util.security.bouncycastle.BouncyCastleSecurityProviderRegistrar()
+    )
+    org.apache.sshd.common.util.security.SecurityUtils.registerSecurityProvider(
+        org.apache.sshd.common.util.security.eddsa.EdDSASecurityProviderRegistrar()
+    )
+    // The EdDSA registrar does not wire its key decoder on Android;
+    // register the Ed25519 decoder directly so ssh-ed25519 keys parse.
+    org.apache.sshd.common.config.keys.KeyUtils.registerPublicKeyEntryDecoderForKeyType(
+        "ssh-ed25519",
+        org.apache.sshd.common.util.security.eddsa.Ed25519PublicKeyDecoder.INSTANCE,
+    )
+    org.apache.sshd.common.util.security.SecurityUtils.setDefaultProviderChoice(
+        org.apache.sshd.common.util.security.SecurityProviderChoice.toSecurityProviderChoice("BC")
+    )
+}
+
+/**
+ * The SSH host key: one key pair per install, kept in [file]. sshd creates
+ * it the first time it is asked for, so a first connection can be checked
+ * before the server ever ran. The server and the Settings screen both read
+ * the key through this class, which holds one lock over the file: two
+ * generators racing over a missing file could leave the running server on
+ * one key and the disk on another.
+ */
+internal class SshHostKey(private val file: File) {
+    // (lastModified, length) identifies the file a cached key was read from.
+    private var cached: Pair<Long, KeyPair>? = null
+
+    /** The key pair, created when missing. Null when the file can neither be read nor written. */
+    @Synchronized fun load(): KeyPair? {
+        cached?.takeIf { it.first == stamp() }?.let { return it.second }
+        val key = runCatching {
+            registerSshdProviders()
+            file.parentFile?.mkdirs()
+            SimpleGeneratorHostKeyProvider(file.toPath()).loadKeys(null).firstOrNull()
+        }.getOrNull() ?: return null
+        // Taken after loading: the file may have just been created.
+        cached = stamp() to key
+        return key
+    }
+
+    /** In the form ssh clients print: SHA256:<base64>. */
+    @Synchronized fun fingerprint(): String? {
+        val key = load() ?: return null
+        return runCatching { SshFingerprints.fromJavaPublicKey(key.public) }.getOrNull()
+    }
+
+    private fun stamp() = file.lastModified() * 31 + file.length()
+}
 
 /**
  * Apache MINA sshd exposing only git-upload-pack / git-receive-pack.
@@ -51,38 +115,23 @@ class PocketGitSshServer(
     private val onPush: suspend (actorId: Long, repoId: Long, owner: String, repo: String, summary: String) -> Unit,
 ) {
     @Volatile private var server: SshServer? = null
+    private val hostKey = SshHostKey(hostKeyFile)
 
     val isRunning: Boolean get() = server?.isStarted == true
 
+    /** SHA-256 fingerprint of the SSH host key, for a client to check on first connect. */
+    fun hostKeyFingerprint(): String? = hostKey.fingerprint()
+
     suspend fun start() {
         if (isRunning) return
-        // Android has no javax.management; sshd's default provider discovery
-        // reflectively loads provider classes that reference it and fails.
-        // Restrict sshd to the BouncyCastle registrar only, and register the
-        // BC provider directly before any sshd class initialization.
-        // Android ships a limited "BC" provider (com.android.org.bouncycastle)
-        // that lacks X25519/SHA-256 services sshd needs. Replace it with the
-        // real BouncyCastle provider bundled with this app (also shared with
-        // HTTPS certificate generation so provider order does not matter).
-        CertGenerator.ensureProviderRegistered()
-        org.apache.sshd.common.util.security.SecurityUtils.registerSecurityProvider(
-            org.apache.sshd.common.util.security.bouncycastle.BouncyCastleSecurityProviderRegistrar()
-        )
-        org.apache.sshd.common.util.security.SecurityUtils.registerSecurityProvider(
-            org.apache.sshd.common.util.security.eddsa.EdDSASecurityProviderRegistrar()
-        )
-        // The EdDSA registrar does not wire its key decoder on Android;
-        // register the Ed25519 decoder directly so ssh-ed25519 keys parse.
-        org.apache.sshd.common.config.keys.KeyUtils.registerPublicKeyEntryDecoderForKeyType(
-            "ssh-ed25519",
-            org.apache.sshd.common.util.security.eddsa.Ed25519PublicKeyDecoder.INSTANCE,
-        )
-        org.apache.sshd.common.util.security.SecurityUtils.setDefaultProviderChoice(
-            org.apache.sshd.common.util.security.SecurityProviderChoice.toSecurityProviderChoice("BC")
-        )
+        registerSshdProviders()
         // sshd's default authorized-keys authenticator resolves a user home
         // folder at class-init; Android's user.home is not usable here.
+        // Android has no javax.management, so sshd's default provider discovery
+        // fails; only the BouncyCastle and EdDSA registrars are registered.
         System.setProperty("user.home", hostKeyFile.parentFile?.absolutePath ?: "/data/local/tmp")
+        // Creates the key when missing, so sshd has one to start with.
+        hostKey.load()
         // Build via ServerBuilder so factory sets are wired into the
         // auth factories during build. The registrar restriction makes the
         // default factory setup filter out unsupported factories, so
@@ -109,7 +158,7 @@ class PocketGitSshServer(
             })
             .build()
         sshd.port = portProvider()
-        sshd.keyPairProvider = SimpleGeneratorHostKeyProvider(hostKeyFile.toPath())
+        sshd.keyPairProvider = org.apache.sshd.common.keyprovider.KeyPairProvider { listOfNotNull(hostKey.load()) }
         sshd.passwordAuthenticator = PasswordAuthenticator { username, password, _ ->
             runBlocking { authenticatePassword(username, password) }
         }

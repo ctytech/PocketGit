@@ -50,11 +50,12 @@ setup.
 - Port 18080 is reserved: behind HTTPS the server engine itself listens there.
 - On an emulator, port 8080 is often taken. Set 18081 in Settings, then run
   `adb forward tcp:28081 tcp:18081` on the host.
-- With HTTPS on, the phone generates a self-signed certificate when the
-  server starts. Browsers show a warning; accept it. Git cannot verify the
-  certificate on the phone's address (see
-  [Git workflows](git-workflows.md#http-and-https)), so prefer a private VPN
-  whenever the traffic matters.
+- With HTTPS on, the phone generates its own certificate when the server
+  starts and reissues it, under the same root and key, when its addresses
+  change. Browsers show a warning; accept it. Git verifies the certificate
+  once it is given the phone's certificate chain (see
+  [Git workflows](git-workflows.md#http-and-https)); a private VPN is the
+  alternative whenever the traffic matters.
 
 ## Lifecycle and updates
 
