@@ -15,6 +15,8 @@ object SettingsKeys {
     // Backup, as replica
     const val BACKUP_PRIMARY_URL = "backup.primary_url"
     const val BACKUP_PRIMARY_TOKEN = "backup.primary_token"
+    // SHA-256 of the primary's HTTPS certificate, from the pairing code or the first sync.
+    const val BACKUP_PRIMARY_CERT = "backup.primary_cert"
     const val BACKUP_LAST_SYNC_AT = "backup.last_sync_at"
     const val BACKUP_LAST_SYNC_OK = "backup.last_sync_ok"
 

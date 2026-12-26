@@ -3,25 +3,32 @@ package com.pocketgit.host.backup
 import androidx.room.withTransaction
 import com.pocketgit.host.data.*
 import com.pocketgit.host.git.GitService
-import com.pocketgit.host.util.Security
+import com.pocketgit.host.util.safeChild
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.io.EOFException
+import java.io.IOException
+import java.io.InputStream
 import java.net.HttpURLConnection
-import java.net.URI
 import java.net.URL
 import java.security.SecureRandom
-import java.security.cert.X509Certificate
-import javax.net.ssl.HttpsURLConnection
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.HostnameVerifier
+import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLContext
-import javax.net.ssl.X509TrustManager
 
 /** Replica -> primary header carrying the replica's own base URL for push notifications. */
 const val REPLICA_URL_HEADER = "X-PocketGit-Replica-Url"
 /** Replica -> primary header so the backup-device list can show a friendly name. */
 const val REPLICA_NAME_HEADER = "X-PocketGit-Device"
+
+private const val CONNECT_TIMEOUT_MS = 10_000
+private const val SNAPSHOT_TIMEOUT_MS = 60_000
+private const val DOWNLOAD_TIMEOUT_MS = 120_000
 
 /**
  * Primary <-> replica backup.
@@ -31,7 +38,6 @@ const val REPLICA_NAME_HEADER = "X-PocketGit-Device"
  * release-asset files. Push notification: primary POSTs /backup/v1/sync-request
  * to each replica after a push; replicas also pull on a timer.
  */
-
 @Serializable data class SnapshotDto(
     val version: Int = 1,
     val exportedAt: Long,
@@ -73,27 +79,36 @@ class SyncEngine(
     private val deviceName: String = runCatching { android.os.Build.MODEL }
         .getOrNull()?.trim()?.take(64)?.takeIf { it.isNotEmpty() } ?: "PocketGit replica"
 
-    /**
-     * HTTPS is optional and uses a self-signed certificate generated on the
-     * primary. The replica has no way to add that certificate to Android's
-     * system trust store, so accept it on this HTTP(S) sync channel (the
-     * token is still required, and the channel is LAN/Tailscale-only).
-     */
-    private val syncSslContext: SSLContext by lazy {
-        val trustAll = object : X509TrustManager {
-            override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
-            override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
-            override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
-        }
-        SSLContext.getInstance("TLS").apply { init(null, arrayOf(trustAll), SecureRandom()) }
+    // The timer, "Sync now" and push notifications can all fire at once.
+    // Syncs are serialised; a notification that lands during a sync makes it
+    // run once more instead of queueing a full sync behind it.
+    private val syncMutex = Mutex()
+    private val rerunRequested = AtomicBoolean(false)
+
+    private val mirror = RepoMirror(git, deviceName) { scheme ->
+        if (scheme == "https") syncSslContext.socketFactory.createSocket() else java.net.Socket()
     }
 
-    private fun openConnection(url: String): HttpURLConnection {
+    /**
+     * HTTPS is optional and uses a self-signed certificate generated on the
+     * primary, which no system trust store holds. Instead of trusting
+     * anything that answers, the channel accepts exactly the certificate
+     * the pairing code named, or the one the first sync saw.
+     */
+    private val primaryTrust = PinnedTrustManager()
+
+    private val syncSslContext: SSLContext by lazy {
+        SSLContext.getInstance("TLS").apply { init(null, arrayOf(primaryTrust), SecureRandom()) }
+    }
+
+    private fun openConnection(url: String, timeoutMs: Int): HttpURLConnection {
         val conn = URL(url).openConnection() as HttpURLConnection
         if (conn is HttpsURLConnection) {
             conn.sslSocketFactory = syncSslContext.socketFactory
             conn.hostnameVerifier = HostnameVerifier { _, _ -> true }
         }
+        conn.connectTimeout = CONNECT_TIMEOUT_MS
+        conn.readTimeout = timeoutMs
         return conn
     }
 
@@ -199,34 +214,65 @@ class SyncEngine(
         }
     }
 
-    suspend fun pullFromPrimary(primaryUrl: String, token: String): Int {
+    /** Pull, for the timer and "Sync now". Returns the number of repositories in the snapshot. */
+    suspend fun pullFromPrimary(primaryUrl: String, token: String): Int = syncMutex.withLock { syncLocked(primaryUrl, token) }
+
+    /**
+     * Pull after a push notification. Returns false when a sync was already
+     * running; that run repeats once instead of this one queuing behind it.
+     */
+    suspend fun requestSync(primaryUrl: String, token: String): Boolean {
+        if (!syncMutex.tryLock()) {
+            rerunRequested.set(true)
+            return false
+        }
+        try {
+            syncLocked(primaryUrl, token)
+            return true
+        } finally {
+            syncMutex.unlock()
+        }
+    }
+
+    private suspend fun syncLocked(primaryUrl: String, token: String): Int {
+        var repos = 0
+        do {
+            rerunRequested.set(false)
+            repos = pullNow(primaryUrl, token)
+        } while (rerunRequested.getAndSet(false))
+        return repos
+    }
+
+    private suspend fun pullNow(primaryUrl: String, token: String): Int {
         val base = primaryUrl.trimEnd('/')
         val selfUrl = replicaSelfUrl()
-        val snapshotJson = httpGet("$base/backup/v1/snapshot", token, selfUrl) ?: error("Snapshot request failed")
+        val settings = db.settings()
+        // Only an HTTPS primary presents a certificate to pin.
+        primaryTrust.pinned = settings.get(SettingsKeys.BACKUP_PRIMARY_CERT)?.takeIf { it.isNotBlank() }
+        primaryTrust.learned = null
+        val snapshotJson = httpGetBytes("$base/backup/v1/snapshot", token, selfUrl)
+            ?.toString(Charsets.UTF_8) ?: error("Snapshot request failed")
         val snap = SnapshotJson.decodeFromString<SnapshotDto>(snapshotJson)
 
         // Resolve owners from the snapshot, not the local DB: a fresh
         // replica has no users until importSnapshot() runs below.
         val usernameById = snap.users.associate { it.id to it.username }
         val orgNameById = snap.orgs.associate { it.id to it.name }
+        fun ownerOf(repo: RepoEntity): String? =
+            if (repo.ownerOrgId != null) orgNameById[repo.ownerOrgId] else usernameById[repo.ownerId]
         for (repo in snap.repos) {
-            val owner = (if (repo.ownerOrgId != null) orgNameById[repo.ownerOrgId] else usernameById[repo.ownerId])
-                ?: continue
-            val dir = git.repoDir(owner, repo.name)
-            android.util.Log.i("PocketGit", "Sync: fetching $owner/${repo.name} -> $dir")
-            fetchRepoRaw(base, owner, repo.name, token, dir, repo.defaultBranch, selfUrl)
-            android.util.Log.i("PocketGit", "Sync: fetched $owner/${repo.name}")
+            val owner = ownerOf(repo) ?: continue
+            android.util.Log.i("PocketGit", "Sync: fetching $owner/${repo.name}")
+            mirror.fetch(base, owner, repo.name, token, git.repoDir(owner, repo.name), repo.defaultBranch, selfUrl)
         }
 
         importSnapshot(snapshotJson)
 
         // Release asset files are not in the JSON snapshot; fetch missing ones.
         for (asset in snap.releaseAssets) {
-            val dest = File(assetsRoot, asset.storagePath)
+            val dest = safeChild(assetsRoot, asset.storagePath) ?: continue
             if (dest.exists()) continue
-            val bytes = httpGetBytes("$base/backup/v1/asset/${asset.id}", token, selfUrl) ?: continue
-            dest.parentFile?.mkdirs()
-            dest.writeBytes(bytes)
+            httpDownloadToFile("$base/backup/v1/asset/${asset.id}", token, selfUrl, dest)
         }
         // Git LFS objects: content addressed, fetched only when missing. A
         // failure is fatal because a repo whose pointer commits sync while
@@ -234,93 +280,145 @@ class SyncEngine(
         for (obj in snap.lfsObjects) {
             val dest = File(lfsRoot, "${obj.repoId}/${obj.oid}")
             if (dest.isFile && dest.length() == obj.size) continue
-            dest.parentFile?.mkdirs()
             check(httpDownloadToFile("$base/backup/v1/lfs/${obj.repoId}/${obj.oid}", token, selfUrl, dest)) {
                 "LFS object ${obj.oid} could not be downloaded"
             }
+            check(dest.isFile && dest.length() == obj.size) { "LFS object ${obj.oid} has the wrong size" }
         }
+        removeStaleData(snap, ::ownerOf)
+        // A first sync over HTTPS learned the primary's certificate; from now on only it is trusted.
+        primaryTrust.learned?.let { settings.put(SettingEntity(SettingsKeys.BACKUP_PRIMARY_CERT, it)) }
         return snap.repos.size
     }
 
     /**
-     * Fetch a bare repo from the primary using a raw-socket smart-HTTP
-     * upload-pack exchange. JGit's HttpURLConnection-based Transport stalls
-     * on Android between the info/refs GET and the POST (observed on the
-     * emulator), so the wire protocol is done directly here: GET
-     * info/refs, POST want lines (no side-band), import the packfile with
-     * PackParser, then force-update refs.
+     * A replica mirrors the primary, so what the primary deleted goes here
+     * too: repositories, release assets and LFS objects that are no longer
+     * in the snapshot (and the .part files of interrupted downloads).
      */
-    private fun fetchRepoRaw(
-        base: String, owner: String, repoName: String, token: String, dir: File,
-        defaultBranch: String, replicaUrl: String?,
-    ) {
-        val refsBody = httpGet("$base/$owner/$repoName.git/info/refs?service=git-upload-pack", token, replicaUrl)
-            ?: error("info/refs request failed for $owner/$repoName")
-        val (refs, headTarget) = parseAdvertisedRefs(refsBody.toByteArray(Charsets.UTF_8))
-
-        if (!git.exists(owner, repoName)) {
-            dir.parentFile?.mkdirs()
-            org.eclipse.jgit.api.Git.init().setBare(true).setDirectory(dir).call().use { }
+    private fun removeStaleData(snap: SnapshotDto, ownerOf: (RepoEntity) -> String?) {
+        val liveRepos = snap.repos.mapNotNull { ownerOf(it)?.let { owner -> owner to it.name } }.toSet()
+        for ((owner, name) in git.allRepoDirs()) {
+            if ((owner to name) !in liveRepos) git.delete(owner, name)
         }
-        val headRefName = headTarget ?: "refs/heads/$defaultBranch"
-        if (refs.isEmpty()) {
-            // An empty repository (created without a README) advertises no
-            // refs. Create the local bare repo and its HEAD anyway instead
-            // of failing the whole replica sync.
-            org.eclipse.jgit.storage.file.FileRepositoryBuilder.create(dir).use { repo ->
-                repo.updateRef(org.eclipse.jgit.lib.Constants.HEAD).link(headRefName)
-            }
-            return
+        val liveAssets = snap.releaseAssets.map { it.storagePath }.toSet()
+        assetsRoot.walkTopDown().filter { it.isFile }.forEach { file ->
+            if (file.relativeTo(assetsRoot).invariantSeparatorsPath !in liveAssets) file.delete()
         }
-
-        // Want every advertised tip (deduped); no `have` lines, so the
-        // server sends a complete pack. No side-band capability, so the
-        // response is a NAK packet followed by the raw packfile.
-        val wants = refs.values.distinct()
-        val request = buildString {
-            wants.forEachIndexed { i, sha ->
-                appendPacket(if (i == 0) "want $sha multi_ack_detailed ofs-delta thin-pack no-progress\n"
-                    else "want $sha\n")
-            }
-            append("0000")
-            appendPacket("done\n")
-        }.toByteArray(Charsets.US_ASCII)
-
-        val packBytes = postUploadPack(base, owner, repoName, token, request, replicaUrl)
-        require(packBytes.size >= 4 && String(packBytes.copyOfRange(0, 4), Charsets.US_ASCII) == "PACK") {
-            "Upload-pack response is not a packfile"
-        }
-
-        val repository = org.eclipse.jgit.storage.file.FileRepositoryBuilder.create(dir)
-        repository.use { repo ->
-            val inserter = repo.newObjectInserter()
-            try {
-                inserter.newPackParser(java.io.ByteArrayInputStream(packBytes))
-                    .parse(org.eclipse.jgit.lib.NullProgressMonitor.INSTANCE)
-                inserter.flush()
-            } finally {
-                inserter.close()
-            }
-            for ((name, sha) in refs) {
-                if (name.endsWith("^{}")) continue
-                val update = repo.updateRef(name)
-                update.setNewObjectId(org.eclipse.jgit.lib.ObjectId.fromString(sha))
-                update.setForceUpdate(true)
-                update.forceUpdate()
-            }
-            repo.updateRef(org.eclipse.jgit.lib.Constants.HEAD).link(headRefName)
+        val liveRepoIds = snap.repos.map { it.id }.toSet()
+        val liveObjects = snap.lfsObjects.map { it.repoId to it.oid }.toSet()
+        lfsRoot.listFiles()?.forEach { dir ->
+            val repoId = dir.name.toLongOrNull() ?: return@forEach
+            if (repoId !in liveRepoIds) dir.deleteRecursively()
+            else dir.listFiles()?.forEach { if ((repoId to it.name) !in liveObjects) it.delete() }
         }
     }
 
+    fun notifyReplica(replicaUrl: String, token: String) {
+        postWithoutBody(replicaUrl.trimEnd('/') + "/backup/v1/sync-request", token)
+    }
+
+    fun demoteOldPrimary(oldPrimaryUrl: String, token: String) {
+        postWithoutBody(oldPrimaryUrl.trimEnd('/') + "/backup/v1/demote", token)
+    }
+
+    private fun postWithoutBody(url: String, token: String) {
+        var conn: HttpURLConnection? = null
+        try {
+            conn = openConnection(url, 5000)
+            conn.requestMethod = "POST"
+            conn.doOutput = true
+            conn.setFixedLengthStreamingMode(0)
+            conn.setRequestProperty("Authorization", "Bearer $token")
+            conn.responseCode
+        } catch (_: Exception) {
+            // Best effort: a replica that is asleep catches up on its timer.
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    /** GET with the pairing token; null on a non-2xx status, throws on a transport failure. */
+    private fun httpGetBytes(url: String, token: String, replicaUrl: String?): ByteArray? {
+        var conn: HttpURLConnection? = null
+        try {
+            conn = openConnection(url, SNAPSHOT_TIMEOUT_MS)
+            conn.setRequestProperty("Authorization", "Bearer $token")
+            conn.setRequestProperty(REPLICA_NAME_HEADER, deviceName)
+            if (replicaUrl != null) conn.setRequestProperty(REPLICA_URL_HEADER, replicaUrl)
+            if (conn.responseCode !in 200..299) {
+                android.util.Log.w("PocketGit", "Replica sync HTTP ${conn.responseCode} for $url")
+                return null
+            }
+            return conn.inputStream.use { it.readBytes() }
+        } catch (t: Throwable) {
+            android.util.Log.e("PocketGit", "Replica sync request failed: $url", t)
+            throw IOException("${t.javaClass.simpleName}: ${t.message ?: "HTTP request failed"}", t)
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    /** Stream a backup blob to disk so large assets and LFS objects never sit in RAM. */
+    private fun httpDownloadToFile(url: String, token: String, replicaUrl: String?, dest: File): Boolean {
+        var conn: HttpURLConnection? = null
+        try {
+            conn = openConnection(url, DOWNLOAD_TIMEOUT_MS)
+            conn.setRequestProperty("Authorization", "Bearer $token")
+            conn.setRequestProperty(REPLICA_NAME_HEADER, deviceName)
+            if (replicaUrl != null) conn.setRequestProperty(REPLICA_URL_HEADER, replicaUrl)
+            if (conn.responseCode !in 200..299) return false
+            dest.parentFile?.mkdirs()
+            val tmp = File(dest.parentFile, dest.name + ".part")
+            try {
+                conn.inputStream.use { input -> tmp.outputStream().use { out -> input.copyTo(out, 64 * 1024) } }
+                // Rename, so no reader ever sees a half-written object.
+                if (!tmp.renameTo(dest)) {
+                    tmp.copyTo(dest, overwrite = true)
+                    tmp.delete()
+                }
+                return true
+            } finally {
+                if (tmp.exists()) tmp.delete()
+            }
+        } catch (t: Throwable) {
+            android.util.Log.e("PocketGit", "Replica blob request failed: $url", t)
+            return false
+        } finally {
+            conn?.disconnect()
+        }
+    }
+}
+
+/**
+ * The pieces of the git upload-pack wire protocol the replica speaks over a
+ * raw socket. Pure functions, so they are unit-tested without a server.
+ */
+internal object UploadPackWire {
+    internal fun buildUploadPackRequest(wants: List<String>, haves: List<String>): ByteArray = buildString {
+        wants.forEachIndexed { i, sha ->
+            appendPacket(if (i == 0) "want $sha ofs-delta thin-pack no-progress agent=pocketgit\n" else "want $sha\n")
+        }
+        append("0000")
+        // Tells the primary what this replica already has, so it sends only
+        // the difference. "done" follows the haves directly, as git sends it:
+        // a flush-pkt in between ends the negotiation round, and JGit then
+        // answers that round with an ACK and no packfile at all. No
+        // multi-ack: the reply is one ACK/NAK, then the pack.
+        haves.forEach { appendPacket("have $it\n") }
+        appendPacket("done\n")
+    }.toByteArray(Charsets.US_ASCII)
+
     /** Parse info/refs packet lines into ref name -> SHA, plus HEAD symref target. */
-    private fun parseAdvertisedRefs(body: ByteArray): Pair<Map<String, String>, String?> {
+    internal fun parseAdvertisedRefs(body: ByteArray): Pair<Map<String, String>, String?> {
         val refs = LinkedHashMap<String, String>()
         var headTarget: String? = null
         var pos = 0
         while (pos + 4 <= body.size) {
-            val len = body.copyOfRange(pos, pos + 4).toString(Charsets.US_ASCII).toIntOrNull(16) ?: break
+            val len = String(body, pos, 4, Charsets.US_ASCII).toIntOrNull(16) ?: break
             if (len == 0) { pos += 4; continue } // flush packet separates service line from refs
-            val payload = String(body.copyOfRange(pos + 4, pos + len), Charsets.US_ASCII)
+            if (len < 4 || pos + len > body.size) break // truncated
+            val payload = String(body, pos + 4, len - 4, Charsets.US_ASCII)
             pos += len
             if (payload.startsWith("# service=")) continue
             val nul = payload.indexOf('\u0000')
@@ -342,153 +440,142 @@ class SyncEngine(
     }
 
     private fun StringBuilder.appendPacket(payload: String) {
-        val total = payload.length + 4
-        append("%04x".format(total))
+        append("%04x".format(payload.length + 4))
         append(payload)
     }
 
-    /** POST the want request over a raw socket (no Expect: 100-continue) and return the packfile bytes. */
-    private fun postUploadPack(
-        base: String, owner: String, repoName: String, token: String, request: ByteArray,
-        replicaUrl: String?,
-    ): ByteArray {
-        val uri = URI("$base/$owner/$repoName.git/git-upload-pack")
-        val port = uri.port.takeIf { it > 0 } ?: if (uri.scheme == "https") 443 else 80
-        val socket: java.net.Socket = if (uri.scheme == "https") {
-            syncSslContext.socketFactory.createSocket()
-        } else {
-            java.net.Socket()
-        }
-        socket.connect(java.net.InetSocketAddress(uri.host, port), 10000)
-        socket.soTimeout = 60000
-        socket.use { s ->
-            val auth = java.util.Base64.getEncoder().encodeToString("backup:$token".toByteArray(Charsets.UTF_8))
-            val head = buildString {
-                appendLine("POST ${uri.path} HTTP/1.1")
-                appendLine("Host: ${uri.host}:${port}")
-                appendLine("Authorization: Basic $auth")
-                appendLine("$REPLICA_NAME_HEADER: $deviceName")
-                if (replicaUrl != null) appendLine("$REPLICA_URL_HEADER: $replicaUrl")
-                appendLine("Content-Type: application/x-git-upload-pack-request")
-                appendLine("Content-Length: ${request.size}")
-                appendLine("Connection: close")
-                appendLine()
+    /** HTTP/1.1 body framing: chunked, a declared length, or read until the peer closes. */
+    internal fun bodyStream(input: InputStream, headers: Map<String, String>): InputStream {
+        if (headers["transfer-encoding"]?.contains("chunked", ignoreCase = true) == true) return ChunkedInputStream(input)
+        val length = headers["content-length"]?.toLongOrNull()
+        return if (length != null) BoundedInputStream(input, length) else input
+    }
+
+    /**
+     * Drops the ACK/NAK pkt-lines in front of the packfile. Returns the four
+     * bytes that start the pack ("PACK"), or null when there is none: the
+     * primary has nothing new to send.
+     */
+    internal fun skipAcknowledgePackets(body: InputStream): ByteArray? {
+        while (true) {
+            val head = ByteArray(4)
+            if (!readFully(body, head)) return null
+            val text = String(head, Charsets.US_ASCII)
+            // A pkt-line starts with a 4-digit hex length; "PACK" does not.
+            val length = text.toIntOrNull(16)
+            if (length == null) {
+                if (text == "PACK") return head
+                throw IOException("Malformed upload-pack response")
             }
-            val out = s.getOutputStream()
-            out.write(head.toByteArray(Charsets.US_ASCII))
-            out.write(request)
-            out.flush()
-            val raw = s.getInputStream().readBytes()
-                val headerEnd = indexOfCRLFCRLF(raw)
-            require(headerEnd >= 0) { "Malformed upload-pack response" }
-            val headers = String(raw.copyOfRange(0, headerEnd), Charsets.US_ASCII)
-            val contentLength = headers.lineSequence()
-                .firstOrNull { it.lowercase().startsWith("content-length:") }
-                ?.substringAfter(':')?.trim()?.toIntOrNull()
-            val bodyStart = headerEnd + 4
-            val body = if (contentLength != null) {
-                raw.copyOfRange(bodyStart, minOf(bodyStart + contentLength, raw.size))
-            } else {
-                raw.copyOfRange(bodyStart, raw.size)
+            when {
+                length == 0 -> Unit // flush-pkt
+                length < 4 -> throw IOException("Malformed upload-pack response")
+                else -> skipFully(body, length - 4)
             }
-            // First packet line is the NAK; the packfile follows it.
-            if (body.size > 4 && body.copyOfRange(0, 4).toString(Charsets.US_ASCII).toIntOrNull(16)?.let { it > 4 } == true) {
-                val nakLen = body.copyOfRange(0, 4).toString(Charsets.US_ASCII).toInt(16)
-                return body.copyOfRange(nakLen, body.size)
+        }
+    }
+
+    private fun readFully(input: InputStream, target: ByteArray): Boolean {
+        var done = 0
+        while (done < target.size) {
+            val n = input.read(target, done, target.size - done)
+            if (n < 0) return false
+            done += n
+        }
+        return true
+    }
+
+    private fun skipFully(input: InputStream, count: Int) {
+        var remaining = count
+        val buffer = ByteArray(minOf(count.coerceAtLeast(1), 8192))
+        while (remaining > 0) {
+            val n = input.read(buffer, 0, minOf(buffer.size, remaining))
+            if (n < 0) throw EOFException("Truncated upload-pack response")
+            remaining -= n
+        }
+    }
+}
+
+/** Reads at most [length] bytes, then reports end of stream. */
+internal class BoundedInputStream(private val input: InputStream, private var remaining: Long) : InputStream() {
+    override fun read(): Int {
+        if (remaining <= 0) return -1
+        val b = input.read()
+        if (b >= 0) remaining--
+        return b
+    }
+
+    override fun read(b: ByteArray, off: Int, len: Int): Int {
+        if (remaining <= 0) return -1
+        val n = input.read(b, off, minOf(len.toLong(), remaining).toInt())
+        if (n > 0) remaining -= n
+        return n
+    }
+}
+
+/** Decodes an HTTP/1.1 chunked body. */
+internal class ChunkedInputStream(private val input: InputStream) : InputStream() {
+    private var remaining = 0L
+    private var eof = false
+    private var first = true
+
+    private fun startChunk(): Boolean {
+        if (!first) {
+            // Consume the CRLF that ends the previous chunk's data.
+            skipCrlf()
+        }
+        first = false
+        while (true) {
+            val line = readHttpLine(input) ?: throw EOFException("Truncated chunked response")
+            val size = line.substringBefore(';').trim().toLongOrNull(16)
+                ?: throw IOException("Bad chunk size: $line")
+            if (size == 0L) {
+                // Trailers run until an empty line.
+                while (readHttpLine(input)?.isNotEmpty() == true) Unit
+                eof = true
+                return false
             }
-            return body
+            remaining = size
+            return true
         }
     }
 
-    private fun indexOfCRLFCRLF(bytes: ByteArray): Int {
-        for (i in 0 until bytes.size - 3) {
-            if (bytes[i] == '\r'.code.toByte() && bytes[i + 1] == '\n'.code.toByte()
-                && bytes[i + 2] == '\r'.code.toByte() && bytes[i + 3] == '\n'.code.toByte()
-            ) return i
-        }
-        return -1
+    private fun skipCrlf() {
+        val a = input.read()
+        val b = if (a == '\r'.code) input.read() else a
+        if (a < 0 || b < 0 || b != '\n'.code) throw EOFException("Truncated chunked response")
     }
 
-    fun notifyReplica(replicaUrl: String, token: String) {
-        runCatching {
-            val conn = openConnection(replicaUrl.trimEnd('/') + "/backup/v1/sync-request")
-            conn.requestMethod = "POST"
-            conn.connectTimeout = 5000
-            conn.readTimeout = 5000
-            conn.doOutput = true
-            conn.setRequestProperty("Authorization", "Bearer $token")
-            conn.setRequestProperty("Content-Length", "0")
-            conn.outputStream.use { }
-            conn.responseCode
-        }
+    private fun ensureOpen(): Boolean {
+        if (eof) return false
+        return remaining > 0 || startChunk()
     }
 
-    fun demoteOldPrimary(oldPrimaryUrl: String, token: String) {
-        runCatching {
-            val conn = openConnection(oldPrimaryUrl.trimEnd('/') + "/backup/v1/demote")
-            conn.requestMethod = "POST"
-            conn.connectTimeout = 5000
-            conn.readTimeout = 5000
-            conn.doOutput = true
-            conn.setRequestProperty("Authorization", "Bearer $token")
-            conn.setRequestProperty("Content-Length", "0")
-            conn.outputStream.use { }
-            conn.responseCode
-        }
+    override fun read(): Int {
+        if (!ensureOpen()) return -1
+        val b = input.read()
+        if (b < 0) throw EOFException("Truncated chunked response")
+        remaining--
+        return b
     }
 
-    private fun httpGet(url: String, token: String, replicaUrl: String? = null): String? = try {
-        val conn = openConnection(url)
-        conn.requestMethod = "GET"
-        conn.connectTimeout = 10000
-        conn.readTimeout = 30000
-        conn.setRequestProperty("Authorization", "Bearer $token")
-        conn.setRequestProperty(REPLICA_NAME_HEADER, deviceName)
-        if (replicaUrl != null) conn.setRequestProperty(REPLICA_URL_HEADER, replicaUrl)
-        if (conn.responseCode !in 200..299) {
-            android.util.Log.w("PocketGit", "Replica sync HTTP ${conn.responseCode} for $url")
-            null
-        } else {
-            conn.inputStream.readBytes().toString(Charsets.UTF_8)
-        }
-    } catch (t: Throwable) {
-        android.util.Log.e("PocketGit", "Replica sync request failed: $url", t)
-        throw IllegalStateException("${t.javaClass.simpleName}: ${t.message ?: "HTTP request failed"}", t)
+    override fun read(b: ByteArray, off: Int, len: Int): Int {
+        if (!ensureOpen()) return -1
+        val n = input.read(b, off, minOf(len.toLong(), remaining).toInt())
+        if (n < 0) throw EOFException("Truncated chunked response")
+        remaining -= n
+        return n
     }
+}
 
-    private fun httpGetBytes(url: String, token: String, replicaUrl: String? = null): ByteArray? = runCatching {
-        val conn = openConnection(url)
-        conn.requestMethod = "GET"
-        conn.connectTimeout = 10000
-        conn.readTimeout = 30000
-        conn.setRequestProperty("Authorization", "Bearer $token")
-        conn.setRequestProperty(REPLICA_NAME_HEADER, deviceName)
-        if (replicaUrl != null) conn.setRequestProperty(REPLICA_URL_HEADER, replicaUrl)
-        if (conn.responseCode !in 200..299) return@runCatching null
-        conn.inputStream.readBytes()
-    }.onFailure { android.util.Log.e("PocketGit", "Replica asset request failed: $url", it) }.getOrNull()
-
-    /** Stream a backup blob to disk so large LFS objects never sit in RAM. */
-    private fun httpDownloadToFile(url: String, token: String, replicaUrl: String?, dest: File): Boolean = runCatching {
-        val conn = openConnection(url)
-        conn.requestMethod = "GET"
-        conn.connectTimeout = 10000
-        conn.readTimeout = 120000
-        conn.setRequestProperty("Authorization", "Bearer $token")
-        conn.setRequestProperty(REPLICA_NAME_HEADER, deviceName)
-        if (replicaUrl != null) conn.setRequestProperty(REPLICA_URL_HEADER, replicaUrl)
-        if (conn.responseCode !in 200..299) return@runCatching false
-        val tmp = File(dest.parentFile, dest.name + ".part")
-        try {
-            conn.inputStream.use { input -> tmp.outputStream().use { out -> input.copyTo(out, 64 * 1024) } }
-            if (dest.exists()) dest.delete()
-            if (!tmp.renameTo(dest)) {
-                tmp.copyTo(dest, overwrite = true)
-                tmp.delete()
-            }
-            true
-        } finally {
-            if (tmp.exists()) tmp.delete()
-        }
-    }.onFailure { android.util.Log.e("PocketGit", "Replica blob request failed: $url", it) }.getOrDefault(false)
+/** Reads one CRLF (or LF) line from an HTTP stream; null at end of stream. */
+internal fun readHttpLine(input: InputStream): String? {
+    val out = java.io.ByteArrayOutputStream(128)
+    while (true) {
+        val b = input.read()
+        if (b < 0) return if (out.size() == 0) null else out.toString("ISO-8859-1")
+        if (b == '\n'.code) break
+        if (b != '\r'.code) out.write(b)
+    }
+    return out.toString("ISO-8859-1")
 }
