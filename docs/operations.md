@@ -1,75 +1,79 @@
 # Operations
 
 This guide is for keeping PocketGit dependable, especially on an old phone
-that is plugged in and left at home. It covers the day-2 concerns: power,
-network, storage, upgrades and recovery.
+that is plugged in and left at home: power, network, storage, updates and
+recovery.
 
 ## Supported setup
 
 - Android 10 (API 29) or newer; PocketGit targets API 35.
-- A trusted Wi-Fi network or private VPN (e.g. Tailscale). **Do not port-forward
-  HTTP or SSH from the public internet.** There is no rate limiting, WAF or
-  certificate authority integration.
+- A trusted Wi-Fi network or private VPN (for example Tailscale). **Do not
+  port-forward HTTP or SSH from the public internet.** There is no rate
+  limiting, WAF or certificate authority integration.
 - Default ports: HTTP 8080, SSH 2222. HTTPS is optional and self-signed.
 - Everything runs from the app's private storage. See
   [Architecture](architecture.md#storage-and-data).
 
 ## Make an old phone a reliable host
 
-1. Install, complete setup, set the HTTP port, start the server.
-2. **Settings → Always-on → Resume after reboot** (on).
+1. Install, complete setup, set the HTTP port and start the server.
+2. Turn on **Settings → Always-on → Resume after reboot**.
 3. **Open Android app settings** and exempt PocketGit from battery
    optimisation. Some vendors also have a separate "autostart" switch.
-4. Leave the phone on charger; keep it on the Wi-Fi you will serve from. A
-   phone with a weak battery can power off unexpectedly even when plugged in.
-5. Note the URL on the Server screen and verify it from a laptop once. Use a
-   reserved DHCP lease (or a VPN such as Tailscale) so the address is stable.
+4. Leave the phone on the charger, on the Wi-Fi you serve from. A phone with a
+   weak battery can power off unexpectedly even when plugged in.
+5. Note the address on the Server screen and verify it from a laptop once.
+   Use a reserved DHCP lease, or a VPN such as Tailscale, so the address stays
+   stable.
 6. Pair a second phone and check **Last sync OK** periodically. The only real
    protection against a dead phone is a second copy.
 
-The foreground service is declared `specialUse` and has a persistent
-notification; it does not use the time-limited Android 15 `dataSync` type. The
-BootReceiver restarts it on `BOOT_COMPLETED` and `MY_PACKAGE_REPLACED` when
-Resume-after-reboot is enabled. Android's battery manager may still defer
-networking during deep sleep; plugging in and charging plus the battery
-exemption is the supported setup.
+The foreground service is declared `specialUse` with a persistent
+notification; it does not use Android 15's time-limited `dataSync` type. With
+Resume after reboot on, the service restarts after `BOOT_COMPLETED` and
+`MY_PACKAGE_REPLACED`. Android's battery manager may still defer networking
+during deep sleep: charging plus the battery exemption is the supported
+setup.
 
 ## Network and address
 
-- The Server tab shows the chosen URL. The address chooser prefers Wi-Fi
-  (`wlan`), then swlan/Ethernet/en, then Tailscale/tun, and deprioritises
-  cellular and P2P links. `localIpAddress()` skips loopback/link-local.
-- If you move networks, the URL can change. Re-check the Server tab; VPN
-  addresses stay stable if you use Tailscale.
-- Use **Show QR** in the Server tab to open the web GUI on another device.
-  For git, copy the SSH address (shows the SSH port).
-- Changing HTTP/SSH ports or HTTPS in phone Settings does **not** live-reload
-  the server: stop and start it. Clients must then reconnect at the new port /
-  scheme. The web admin shows these fields read-only by design.
-- On an emulator, port 8080 is often already held. Set 18081 in Settings, then
+- The Server screen shows the current address. The chooser prefers Wi-Fi
+  (`wlan`), then `swlan`/Ethernet/`en`, then Tailscale/`tun`, and deprioritises
+  cellular and peer-to-peer links.
+- If you move networks, the address can change: re-check the Server screen.
+  VPN addresses stay stable.
+- **Show QR** opens the web UI on another device; copy the SSH address for
+  git.
+- Changing the HTTP or SSH port, or HTTPS, does not restart the server. Stop
+  and start it; clients then reconnect at the new address. The web admin shows
+  these fields read-only.
+- Port 18080 is reserved: behind HTTPS the server engine itself listens there.
+- On an emulator, port 8080 is often taken. Set 18081 in Settings, then run
   `adb forward tcp:28081 tcp:18081` on the host.
-- A self-signed HTTPS certificate triggers browser warnings and may need git
-  client trust settings. There is no automatic public CA issuance.
+- With HTTPS on, the phone generates a self-signed certificate when the
+  server starts. Browsers show a warning; accept it. Git cannot verify the
+  certificate on the phone's address (see
+  [Git workflows](git-workflows.md#http-and-https)), so prefer a private VPN
+  whenever the traffic matters.
 
-## Lifecycle and upgrades
+## Lifecycle and updates
 
 - **Start server** launches the foreground service; **Stop server** stops
-  HTTP, SSH and the sync timer. Data is not deleted by stopping.
-- Killing the app task does not necessarily stop the foreground service.
-  Use the Stop button when you intend to stop serving.
-- After an app rebuild/reinstall, Android sends `MY_PACKAGE_REPLACED`; with
-  Resume-after-reboot enabled the server restarts automatically (verified in
-  the test pass). Installation preserves app data unless you uninstall.
-- Room schema is v3 with automatic migration from v1/v2. Back up or pair a
-  replica before a large upgrade anyway. Downgrading the app is not supported.
-- Pre-v1.2 backup peers share a legacy global token. They still work after
-  upgrade, but revoke and re-pair to get per-device revocable tokens.
-- **Uninstall / Clear storage / factory reset deletes all hosted data.**
-  There is no undo. Uninstall only after you have a healthy replica or ZIPs.
+  HTTP, SSH and the sync timer. Stopping deletes nothing.
+- Swiping the app away does not necessarily stop the foreground service. Use
+  **Stop server** when you mean to stop serving.
+- Installing an update keeps all data. With Resume after reboot on, the server
+  comes back by itself after the update.
+- **Uninstall, Clear storage and a factory reset delete every hosted byte.**
+  There is no undo; do it only with a healthy replica or ZIP copies elsewhere.
+- A downgrade is not supported. The database only migrates forward, and an
+  older build forced onto the phone finds no migration path and discards the
+  metadata database; the repository, LFS and asset files stay on disk.
 
 ## Storage and capacity
 
-Storage is app-private; the Storage tab shows totals and the largest repos:
+Storage is app-private; the Storage screen shows the totals and the largest
+repositories.
 
 | Data | Location |
 |---|---|
@@ -78,45 +82,67 @@ Storage is app-private; the Storage tab shows totals and the largest repos:
 | Git LFS objects | `filesDir/lfs/<repoId>/<oid>` |
 | Metadata | Room SQLite database in app files |
 
-- Git LFS per-object limit is **100 MiB**. For larger artifacts use Releases
-  (assets) or split the file. There is no total quota beyond the phone's disk.
-- Deleting a repository removes its git directory, LFS rows/files and release
-  asset directory. There is no trash/undelete.
-- Use the Storage tab's **Open the web interface** link for repository actions.
-  A ZIP download is a copy of one branch's files; it is not a complete backup.
-- If the disk is full, start by checking the largest repo and LFS counts, then
-  free space or pair the replica first.
+- Deleting a repository removes its git directory, its LFS rows and files and
+  its release asset directory. There is no trash or undelete.
+- Manage repositories in the web workspace; the Storage screen's **Open the
+  web interface** button leads there. A repository ZIP is a copy of one
+  branch's files, not a complete backup.
+- If the disk is full, start with the largest repository and the LFS counts,
+  then free space or pair a replica first.
+
+## Limits
+
+| What | Limit |
+|---|---|
+| One git push | 1 GiB |
+| Archive upload | 256 MiB compressed, 1 GiB expanded |
+| Release asset | 512 MiB |
+| Git LFS object | 100 MiB |
+| Browser session | 30 days |
+| Invite code | single use, 7 days |
+| Sync interval | 1–1440 minutes |
+| Server logs | the last 200 entries, in memory |
+| Activity feed | the latest 100 events |
+| Webhook deliveries | 50 per hook |
+
+There is no total quota beyond the phone's disk. Request bodies above their
+limit are refused with 413; the [API reference](api.md#conventions) has the
+exact behaviour.
 
 ## Monitoring and diagnosis
 
-- **Server tab** — running state, role, URL, last sync (replica).
-- **Server logs** — last 200 entries, newest first; errors highlighted. Look
-  here after sync failures or port/startup problems.
-- **Web Server admin → Recent logs** — same buffer, convenient from a desktop.
-- **`GET /api/v1/health`** — unauthenticated; returns `ok`, version,
-  `serverName`, `role`, ports, HTTPS flag. Use from a laptop to check reach.
-- **Storage tab** — used bytes, free space, repo sizes.
-- **Backup tab** — last sync OK/failed, last URL, device list.
+- **Server screen**: running state, role, address and, on a replica, the last
+  sync.
+- **Settings → Server logs**: the last 200 entries, newest first, with errors
+  highlighted. Look here after a failed sync, port or startup problem.
+- **Web Server admin → Recent logs**: the same buffer, convenient from a
+  desktop.
+- `GET /api/v1/health`: unauthenticated; returns `ok`, version, name, role,
+  ports and the HTTPS flag. Use it from a laptop to check reachability.
+- `adb logcat -s PocketGit AndroidRuntime`: the Android log, for problems
+  that never reach the in-app log.
+- **Storage screen**: used bytes, free space, repository sizes.
+- **Backup screen**: last sync result and the device list.
 
 ## Routine checklist
 
-- Weekly (or after a big push): open Backup and check **Last sync OK** is
-  recent; do one **Sync now**.
-- Monthly: check Storage free space; review Server logs for repeated errors;
-  review backup devices and revoke any you no longer own.
-- After moving networks: re-arm the host URL, verify a clone and re-pair if the
-  replica's saved URL changed (the replica reports its URL again on each
-  snapshot fetch).
-- Before an app upgrade: make sure a replica is healthy; after it, re-check
-  health and last sync.
-- When retiring a phone: unpair/revoke the device and remove the app data.
+- Weekly, or after a big push: check that **Last sync OK** is recent and run
+  **Sync now** once.
+- Monthly: check free space, scan the logs for repeated errors, and review
+  the backup devices; revoke any you no longer own.
+- After moving networks: check the address on the Server screen, verify a
+  clone, and confirm the replica still reaches the primary. A replica reports
+  its own address on every snapshot request.
+- Before an update, make sure a replica is healthy; after it, check health and
+  the last sync.
+- When retiring a phone, revoke its device entry and wipe the app data.
 
 ## When something is wrong
 
-See [Troubleshooting](troubleshooting.md) for symptom-first fixes and
-[Security](security.md) for the trust model. The fastest safe rollback is to
-stop the server, keep the phone as-is, and diagnose from logs; do not clear app
-data while it is your only copy.
+See [Troubleshooting](troubleshooting.md) for fixes by symptom and
+[Security model](security.md) for the trust model. The safest rollback is to
+stop the server, leave the phone as it is and diagnose from the logs; do not
+clear app data while it is the only copy.
 
 ---
 

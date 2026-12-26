@@ -22,7 +22,7 @@ PocketGit is built for one developer and a phone that is always nearby: an old p
 |---|---|
 | **Work with git** | Smart HTTP and SSH clone/push, branches, tags, commit history, diffs, archive upload and ZIP export. |
 | **Review and organise** | Issues, labels, comments, same-repo and fork pull requests, releases with downloadable assets, organizations and teams. |
-| **Store large files** | Git LFS 2.x batch / upload / download, SHA-256 verification, 100 MB per-object limit, included in backup sync. |
+| **Store large files** | Git LFS 2.x batch / upload / download, SHA-256 verification, 100 MiB per-object limit, included in backup sync. |
 | **Keep a second copy** | Primary → replica mirroring with revocable per-device tokens, after every push and on a timer; manual promotion; live progress in logs. |
 | **Stay alive on a shelf** | A `specialUse` foreground service, optional **Resume after reboot**, storage dashboard and a server URL QR code. |
 | **Host it privately** | All repositories, LFS objects and release assets are in the app's private storage. LAN or VPN only by design. |
@@ -30,14 +30,16 @@ PocketGit is built for one developer and a phone that is always nearby: an old p
 ## The product shape
 
 - **The phone app is the host console.** Server start/stop, the live URL + QR, storage health, backup devices, network settings, people and logs. It deliberately does not manage repositories from the phone.
-- **The web app is the workspace.** Browse code, raise issues, review and merge pull requests, publish releases, manage collaborators/webhooks, track LFS objects and configure the server.
+- **The web app is the workspace.** Browse code, raise issues, review and merge pull requests, publish releases, manage collaborators/webhooks, track LFS objects and read the server status.
 - **Backups are live replicas.** A paired second phone mirrors repositories, database and LFS objects. It is checkable, revocable and promotable — not a dead archive.
 
 ## Quick start
 
-Requirements: JDK 17, Android SDK with API 35, Node 22, adb and an Android 10+ phone or emulator.
+Requirements: JDK 17, Android SDK with platform 35, Node 22, adb and an Android 10+ phone or emulator.
 
 ```sh
+git clone https://github.com/ctytech/PocketGit.git
+cd PocketGit
 cd web && npm install && npm run build && cd ..
 ./gradlew :app:assembleDebug
 adb install -r app/build/outputs/apk/debug/app-debug.apk
@@ -45,7 +47,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 Open **PocketGit** on the phone:
 
-1. Create the admin account.
+1. Create the admin account. It is the only account that can never be recovered, so store the password safely.
 2. In **Settings** confirm the HTTP port (default 8080; an emulator usually needs 18081 because 8080 is occupied), then **Save network settings**.
 3. Return to **Server** and tap **Start server**. Open the URL shown there from a laptop on the same Wi-Fi or VPN — or tap **Show QR**.
 4. Create a repository in the web UI and clone it over HTTP or SSH.
@@ -69,18 +71,15 @@ The complete walkthrough, including tokens, HTTPS and Git LFS, is in [Getting st
 | Build, extend and test the project | [Development](docs/development.md) · [Testing](docs/testing.md) |
 | Understand why PocketGit is built this way and what it leaves out | [Design decisions](docs/decisions.md) |
 
-Every relative link and heading anchor in these pages is checked by `python3 scripts/check_docs.py`.
+Every page describes the current version and is updated in place when the software changes.
 
 More screenshots: [web repository](docs/screenshots/web-repository.png), [web admin](docs/screenshots/web-admin.png), [phone Server](docs/screenshots/phone-server.png), [phone Backup](docs/screenshots/phone-backup.png), [phone Storage](docs/screenshots/phone-storage.png), [phone Settings](docs/screenshots/phone-settings.png).
 
-## Project status
+## Verification
 
-**Current milestone: v1.2 — glass web UI, Swiss phone console, Git LFS, revocable backups.**
-
-- 96 JVM unit tests (95 pass, 1 env-gated skip), including real `git` over the embedded server, and a 105-check API/git/LFS end-to-end suite.
-- v1.2 was verified on API 35 and API 29 (Android 10) emulators, Chrome at 1440 px and 390 px, real `git-lfs` 3.8.1, and a reboot auto-start test. Android lint is clean for minSdk 29. Details: [Testing](docs/testing.md).
-- **Unreleased on `main`:** a code audit for correctness, efficiency and robustness. Its unit tests, build, lint and web build pass; the emulator, browser and device checks above have not been repeated on it yet.
-- The data model, API and compatibility notes are in [Architecture](docs/architecture.md) and [API reference](docs/api.md).
+- **96 JVM unit tests** (95 pass, 1 environment-gated skip), including an integration test that runs real `git` against the embedded server: clone, chunked push, default-branch protection and the replica mirror.
+- Android lint reports 0 errors, and the web build passes its strict type-check.
+- The 105-check end-to-end suite (`scripts/e2e_api.py`) and the emulator, browser and device checks are described in [Testing](docs/testing.md) but **have not been run on the current build**. Run them before relying on the API routes, HTTPS or SSH on a device.
 
 Contributions are welcome — start with [CONTRIBUTING.md](CONTRIBUTING.md) and [Development](docs/development.md). For security reports, read [SECURITY.md](SECURITY.md).
 

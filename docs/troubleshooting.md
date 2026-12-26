@@ -1,25 +1,26 @@
 # Troubleshooting
 
 Start with the quick checks, then find the symptom below. Screens are named as
-they appear in the UI; API paths are relative to `/api/v1` unless noted.
+they appear on the phone; API paths are relative to `/api/v1` unless noted.
 
 ## Quick checks
 
-1. On the phone **Server** tab: is it **RUNNING** and does the URL match the
-   hostname and port you typed? Browser and git clients must be on the same
-   Wi-Fi or VPN.
-2. From a laptop: `curl -sS http://<phone-ip>:<http-port>/api/v1/health`.
-   A JSON reply with `{"ok":true,...}` proves network and server.
-3. On the phone **Logs** tab: the last error usually includes the real cause.
-4. For a replica: check **Backup** shows Last sync OK; use **Sync now**; then
-   read Logs.
-5. An Android emulator is a separate computer: forward the port from the host
-   with `adb forward tcp:28081 tcp:18081` and use
-   `http://127.0.0.1:28081` from the laptop. The phone's own URL can be
-   `http://10.0.2.16:18081` inside the emulator.
+1. On the phone's **Server** screen: does it say **RUNNING**, and does the
+   address carry the port you set? Browser and git clients must be on the
+   same Wi-Fi or VPN.
+2. From a laptop: `curl -sS http://<phone-ip>:<http-port>/api/v1/health`. A
+   JSON reply with `"ok":true` proves network and server.
+3. On the phone, open **Settings → Server logs**: the newest error usually
+   holds the real cause.
+4. On a replica, check that **Backup** shows Last sync OK; press **Sync now**
+   and read the logs again.
+5. An Android emulator is a separate computer: forward its port with
+   `adb forward tcp:28081 tcp:18081` and use `http://127.0.0.1:28081` on the
+   laptop. Inside the emulator the app's own address may be
+   `http://10.0.2.16:18081`.
 
 ```sh
-# fetch server logs (session cookie)
+# server logs over the API (session cookie)
 curl -c /tmp/pg.cookie -H 'Content-Type: application/json' \
   -d '{"username":"admin","password":"..."}' \
   http://<phone-ip>:<port>/api/v1/auth/login
@@ -33,104 +34,101 @@ adb logcat -s PocketGit AndroidRuntime
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| Page never loads | Server stopped, wrong IP/port, different network, VPN, AP isolation | Start server; compare Server URL; use same Wi-Fi/VPN or Tailscale; disable AP isolation |
-| Works on phone, not on laptop | Laptop can't route to phone's Wi-Fi; firewall | Check subnet/VPN; use `Show QR`; test `curl .../health` |
-| Server won't start / address in use | HTTP or SSH port held by another app; emulator uses 8080 | Settings → choose another port → save → Server → start; ports must differ; 18080 is reserved |
-| Server shows STOPPED right after Start | The start failed; the notification is removed rather than claiming "running" | Read Logs for `Server start failed on port N: …` (address in use, unreadable certificate); fix and start again |
-| Changed port doesn't apply | Listener is still on old port until restart | Server → Stop server → Start server; reconnect using new port |
-| Changed HTTPS doesn't apply / browser warning | Requires restart; self-signed certificate | Stop/start; accept browser warning or use private VPN; git may need trust setting |
-| Web loads but API returns 401 | Browser session expired after replica import (by design) | Log in again; sessions are device-local and replaced on snapshot import |
-| HTTPS git reports certificate failure | Self-signed cert not trusted | Trust the phone certificate or use local-test `GIT_SSL_NO_VERIFY=true` only; prefer VPN |
-| Web admin has no network fields | Deliberate (device-local settings) | Change ports/HTTPS on the phone Settings screen |
-| Emulator can't reach URL | Emulator NAT isolates the primary and replica; 8080 often occupied | Use adb forward for host access; for two emulators use the test-harness DNAT described in Testing |
-| Lots of errors in Logs | Inspect the newest ERROR first; include its text in reports | Server startup/sync errors log message details |
+| Page never loads | Server stopped, wrong address or port, different network, AP isolation | Start the server; compare the address on the Server screen; use the same Wi-Fi or VPN; disable AP isolation |
+| Works on the phone, not on the laptop | The laptop cannot route to the phone | Check the subnet or VPN; test `curl .../health` |
+| Server does not start: address in use | HTTP or SSH port held by another app; emulators use 8080 | Settings → choose another port → Save network settings → Stop and Start; ports must differ and 18080 is reserved |
+| Server shows STOPPED right after Start | The start failed, and it does not pretend to run | Server logs hold `Server start failed on port N: …` (address in use, unreadable certificate); fix and start again |
+| A changed port or HTTPS does not apply | Listeners keep the old settings until a restart | Stop server, then Start server; reconnect at the new address |
+| Browser warns about the certificate | HTTPS is on and the certificate is self-signed | Continue past the warning, or use a private VPN |
+| Git refuses the HTTPS certificate | The certificate does not name the phone's address | For a one-off on a trusted network: `GIT_SSL_NO_VERIFY=true`; otherwise use HTTP on a trusted network or a VPN |
+| Web loads but the API returns 401 | The browser session expired, for example after a replica imported a snapshot | Sign in again |
+| Web admin has no network fields | By design: they belong to the phone | Change ports and HTTPS on the phone's Settings screen |
+| An emulator cannot reach the server | Emulator NAT | Use `adb forward`; for two emulators follow the routing in [Testing](testing.md#6-two-emulator-pairing--sync-manual-procedure) |
+| Many errors in the logs | Read the newest first | Include its text when reporting a problem |
 
 ## Pairing and sync
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| QR code not read | Wrong QR, camera permission denied, glare | Use QR from **Backup → Generate pairing code**; grant camera permission; use manual URL + token |
-| Unrelated QR freezes scanner | Fixed in current build | Update; scanner ignores non-PocketGit payloads and keeps scanning |
-| Pair says invalid pairing details | URL must be http(s)://host[:port], token non-blank | Copy the URL and token exactly; trim spaces |
-| Pairing fails but URL opens | Host not reachable from replica; wrong IP | Put both phones on same Wi-Fi/VPN; test the URL in the replica browser |
-| Last sync fails / snapshot 401 | Device was revoked, or the primary re-paired another device | Check Authorized backup devices; generate a new code and re-pair |
-| Android 10–12: primary shows the replica IP, but sync says `Snapshot request failed` | Old build used API 33-only `java.io` methods and JGit 6 (Java 11 APIs) | Update to the current build; `./gradlew :app:lintDebug` checks the minSdk 29 API surface |
-| First start after enabling HTTPS stays STOPPED | Old build skipped replacing Android's limited `BC` provider, so certificate generation failed with `X.509 not found`; starting HTTP first ran the SSH startup fix | Update to the current build; server Logs now reports `Server start failed: …` |
-| Replica remains empty/waiting | First sync still running, or wrong primary URL | Wait; check Logs; `Sync now`; compare Storage numbers |
-| Revoking one phone broke another? | It should not; tokens are per-device | Check you revoked the right label; re-pair the affected phone if needed |
-| Push doesn't notify replica | Replica never sent its URL because its snapshot request failed, or URL changed | Confirm a snapshot fetch happened; check Backup last URL; press Sync now; see Architecture |
-| After sync all users are logged out | Expected | Sessions are not copied; log in again |
-| Last sync failed after enabling HTTPS | Replica must reach https URL | Ensure HTTPS server is running; re-generate pairing code for new https URL; check logs |
-| Sync says the primary's HTTPS certificate changed | The primary regenerated its certificate (server name, expiry, reinstall); the replica refuses to send its token to a stranger | Generate a new pairing code on the primary and scan it |
-| Pairing failed, phone stayed primary | Expected: the role changes only after a successful first sync | Check URL and token in the error text; the primary must be running and reachable |
-| Browser rejects the self-signed certificate without a "proceed" link | Old build issued a certificate without subjectAltName | Update; the certificate is reissued at next start. Browsers and git clients that trusted the old one must trust the new one; existing replicas are unaffected (they had nothing pinned) |
-| Push of a very large repository fails with 413 | A single push is limited to 1 GiB | Use Git LFS for large files or push in smaller batches |
-| Deleting the default branch is rejected | By design, over HTTP and SSH | Point HEAD at another branch first (create it if needed) |
-| Legacy phone lost and you had two old pairs | Pre-v1.2 peers shared one global token | Revoke the legacy rows on the primary and create fresh per-device codes |
-| Promotion made both phones primary | Split-brain: two copies were active | Stop serving on one immediately; pick the authoritative copy; demote/reinstall the other; plan one primary |
-| I need the old data back after uninstall | App-private storage was deleted | There is no in-app recovery without a replica or ZIP backup; restore from promoted replica if you have one |
+| QR code is not read | Wrong QR code, camera permission denied, glare | Use the QR from **Backup → Generate pairing code**; grant camera permission; use the manual URL and token |
+| "Invalid pairing details" | The URL must be `http(s)://host[:port]` and the token non-empty | Copy both exactly; trim spaces |
+| Pairing failed, phone stayed primary | The first sync did not succeed | Check the address and token in the error text; the primary must be running and reachable; nothing is half-paired |
+| Last sync fails with 401 | The device was revoked, or the primary no longer knows this token (it was promoted or reinstalled) | Generate a new pairing code on the primary and pair again |
+| Replica remains empty | First sync still running, or wrong primary address | Wait; check the logs; press **Sync now**; compare the Storage numbers |
+| Revoking one phone broke another | It should not: tokens are per device | Check that you revoked the right label; re-pair the affected phone if needed |
+| A push does not reach the replica | The primary does not know the replica's address, or it changed | The replica reports its address on every snapshot request; press **Sync now**; see the [backup protocol](architecture.md#backup-protocol) |
+| Everyone is signed out after a sync | Expected | Sessions are not copied; sign in again |
+| Last sync failed after enabling HTTPS | The replica needs the new HTTPS address | Generate a new pairing code for the HTTPS address and pair again |
+| "The primary's HTTPS certificate changed" | The primary has a new certificate, after a reinstall or cleared storage | Generate a new pairing code on the primary and scan it |
+| A very large push fails with 413 | A push is limited to 1 GiB | Use Git LFS for large files or push in smaller batches |
+| Deleting the default branch is rejected | By design, over HTTP and SSH | Point HEAD at another branch first (create one if needed) |
+| Promotion left two primaries | Split-brain: two copies were active | Stop serving on one at once, pick the authoritative copy, demote or reinstall the other |
+| Data needed after uninstalling | App-private storage was deleted | There is no in-app recovery; restore from a promoted replica or a ZIP |
 
 ## Git and HTTP auth
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| 401 on clone private repo | Missing/wrong password or token; token revoked | Use username + password or PAT as password; check Account → Tokens; public repos only allow anonymous |
-| 403 / Authentication required on push | Read-only collaborator, replica device, or wrong account | Ask for Write role or use the primary; replica is read-only |
-| 404 on clone URL | Missing `.git` suffix, wrong owner/repo case | Use the exact Clone card URL including `.git` |
-| Push rejected (non-fast-forward) | Remote has commits you don't have | `git pull --rebase` then push; force-push only if you accept rewriting history |
-| Token lost | Tokens are shown only once | Revoke the old token and create a new one; update the client |
-| SSH permission denied | Key not added to the right user, wrong port/key | Account → SSH keys; `GIT_SSH_COMMAND='ssh -i <key> -p 2222'`; run `ssh -v` |
-| SSH user missing / access denied | Username typo, disabled account, key not matched | Check Account/user state and fingerprint; use `ssh://user@host:port/...` |
-| 401 after revoking backup device | Expected | Pair again with a new code |
+| 401 on cloning a private repository | Missing or wrong password or token; token revoked | Use username and password, or a PAT as the password; check **Account → Tokens**. Only public repositories clone anonymously |
+| 401 "Authentication required" on push | No credentials were sent | Sign in with a username and password or token; a pairing token cannot push |
+| 403 on push | Read-only collaborator, or this host is a replica | Ask for a WRITE role, or push to the primary. A replica answers "This device is a replica and accepts no pushes" |
+| 404 on clone | Missing `.git` suffix, or a wrong owner or repository name. Case does not matter | Copy the URL from the Clone card |
+| Push rejected (non-fast-forward) | The remote has commits you do not have | `git pull --rebase`, then push; force-push only if you accept rewriting history |
+| Token lost | Tokens are shown only once | Revoke the old token, create a new one and update the client |
+| SSH permission denied | Key not added to the right user, wrong port or key | **Account → SSH keys**; `GIT_SSH_COMMAND='ssh -i <key> -p 2222'`; run `ssh -v` |
+| 401 after revoking a backup device | Expected | Pair again with a new code |
 
 ## Git LFS
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| `git lfs` not found | LFS client not installed | Install git-lfs (3.8.1 tested), run `git lfs install` |
-| LFS push over SSH fails / no auth | LFS over SSH is not implemented | Use the HTTP(S) clone URL for that repo; git over SSH still works for normal objects |
-| LFS batch 401 | No credentials sent | Use HTTP(S) remote with user+password/PAT; backup token can download only |
+| `git lfs` not found | LFS client not installed | Install git-lfs and run `git lfs install` |
+| LFS push over an SSH remote fails | LFS over SSH is not implemented | Use the HTTP(S) remote for that repository; ordinary git over SSH keeps working |
+| LFS batch returns 401 | No credentials sent | Use an HTTP(S) remote with username and password or a PAT; a backup token can only download |
 | "Object exceeds the 100 MB limit" | Per-object limit | Use a release asset or split the file |
-| "LFS object hash mismatch" | Content didn't match declared SHA-256 | Re-run `git lfs push`; verify the working file; corrupted uploads are rejected |
-| Large files remain pointer files after clone | LFS filters not installed in that clone/machine | `git lfs install` then `git lfs pull` |
-| Missing object (404) on LFS pull | Pointer references object never uploaded | Push with LFS from the client that committed the pointer; use Large files tab to see server inventory |
-| `git lfs lock` fails | File locking not implemented | Coordinate by convention; it is not a git LFS lock server |
-| LFS duplicated in repo ZIP? | ZIP contains pointer files only | Expected: bytes are in LFS store, not the zip |
+| "LFS object hash mismatch" | Content did not match the declared SHA-256 | Run `git lfs push` again and check the working file; a corrupted upload is rejected |
+| Large files remain pointer files after a clone | LFS is not installed in that clone or on that machine | `git lfs install`, then `git lfs pull` |
+| Missing object (404) on LFS pull | A pointer references an object that was never uploaded | Push with LFS from the client that committed the pointer; the **Large files** tab shows the server's inventory |
+| `git lfs lock` fails | File locking is not implemented | Coordinate by convention; this is not a lock server |
+| LFS files in a repository ZIP are small | The ZIP contains pointer files only | Expected: the bytes live in the LFS store |
 
 ## Accounts and UI
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| Forgot admin password | PocketGit has no password-reset flow | Use a replica as a copy; there is no built-in recovery of the admin account |
-| Invite code invalid/used/expired | Single-use, 7-day expiry | Create a new code in Server admin → Invite codes or phone Access |
-| Username/organization name conflict | Same namespace | Choose a unique name; org names and usernames share the namespace |
-| Account disabled | Admin disabled it | Ask the admin to re-enable on Server admin → Users; disable revokes active sessions |
-| Buttons on replica return "read-only" | Replica mode | Promote the replica to primary or do it on the primary |
-| Repository shows "No commits yet" | Empty repo | Push a branch or upload an archive in Files |
-| Search repo shows wrong counts | Lists are snapshot at load time; tab change refreshes | Refresh the page/switch tabs; parallel API state is not realtime |
-| Password fields look cleared in uiautomator | Compose masks password values in accessibility dumps | This is normal; type the field and continue |
+| Forgot the admin password | There is no password reset | Another copy (a replica) holds the same account; there is no built-in recovery |
+| Registration is refused: invalid, used or expired code | Invite codes are single-use and valid for 7 days | Create a new code under **Server admin → Invite codes** or on the phone under **Access & invites** |
+| Registration is refused: 403 | This host is a replica; its users are managed on the primary | Register on the primary |
+| Username or password refused | Usernames are 1–32 letters, digits, `.`, `_` or `-`; passwords need 8 or more characters | Adjust and retry |
+| Username or organization name taken | Usernames and organization names share one namespace | Choose another name |
+| Account disabled | An admin disabled it | Ask the admin to enable it under Server admin → Users; disabling also ends its sessions and tokens |
+| Writes on a replica return "read-only" | Replica mode | Promote the replica, or make the change on the primary |
+| Repository shows "No commits yet" | Empty repository | Push a branch or upload an archive on the Files tab |
+| A file cannot be previewed | It is above the 2 MiB preview limit | Fetch it with git |
+| An upload fails with 413 | Archive or asset above its limit | See the limits in [Operations](operations.md#limits) |
+| An address shows a not-found page | Typo in the URL | Use the sidebar or the repository's Clone card |
 
 ## Always-on and Android
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| Server stops after a while | Battery optimisation / Doze / OEM killer | Charger on; exempt app from battery optimisation; enable Resume after reboot; keep Wi-Fi |
-| After reboot no server | Resume-after-reboot off, battery restriction, or phone locked boot | Turn switch on; open app once to confirm; check notification; review Logs |
-| App update dropped the service | Package replaced; auto-start restarts it if switch is on | Check Server status; start manually if needed |
-| Storage shows less/more than expected | Counts include git objects, LFS and release assets | Use the breakdown; repository ZIP is not a backup of the server |
-| Phone low on space | Large repos/LFS/assets | Storage tab → find largest repo → delete/clean via web; pair/export first |
-| App uninstalled and all repos gone | App-private storage deletion | Restore from promoted replica or a ZIP export; no in-app recovery exists |
-| Foreground notification missing | Android notification permission not granted (Android 13+) | Check notification settings; service can still be foreground, but grant it for visibility |
+| Server stops after a while | Battery optimisation, Doze or an OEM killer | Keep the charger on, exempt the app from battery optimisation, enable Resume after reboot, keep Wi-Fi on |
+| No server after a reboot | Resume after reboot is off, a battery restriction applies, or the phone was locked before boot | Turn the switch on, open the app once to confirm, check the notification and the logs |
+| The service is gone after an app update | The package was replaced; auto-start brings it back when the switch is on | Check the Server screen; start it by hand if needed |
+| Storage shows more or less than expected | Counts include git objects, LFS and release assets | Use the breakdown; a repository ZIP is not a backup of the server |
+| Phone low on space | Large repositories, LFS objects or assets | Find the largest repository on the Storage screen and clean up in the web UI; pair or export first |
+| App uninstalled and everything is gone | App-private storage was deleted | Restore from a promoted replica or a ZIP export; there is no in-app recovery |
+| Foreground notification missing | Notification permission not granted (Android 13+) | Grant it in the notification settings; the service keeps running either way |
 
 ## Diagnostic reference
 
-- `GET /api/v1/health` — public status (name, version, role, ports, TLS).
-- `GET /api/v1/admin/logs` — admin session, recent logs.
-- `GET /api/v1/admin/server` — admin session, storage + port facts.
-- `GET /backup/v1/status` — with a valid pairing/primary token, returns role.
-- Phone **Logs** tab — no login needed on the host phone.
-- The [Testing](testing.md) guide has the exact emulator harness and test
-  environment for reproducing API/LFS/lifecycle issues.
+- `GET /api/v1/health`: public status — name, version, role, ports, HTTPS.
+- `GET /api/v1/admin/logs`: admin session; the recent log buffer.
+- `GET /api/v1/admin/server`: admin session; storage and port facts.
+- `GET /backup/v1/status`: with a valid pairing token; the role.
+- Phone **Settings → Server logs**: no login needed on the host phone.
+- [Testing](testing.md) has the emulator harness for reproducing API, git,
+  LFS and lifecycle issues.
 
 ---
 

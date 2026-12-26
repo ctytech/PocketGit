@@ -2,83 +2,92 @@
 
 PocketGit is a self-hosted server for a **trusted LAN or a private VPN**. It is
 deliberately not hardened for direct exposure to the internet. This page
-describes what is protected, where credentials live, and what is still
-missing.
+describes what is protected, where credentials live and what is left out on
+purpose.
 
 ## Threat model
 
-**Protected against:** other people on the same network who do not have
+**Protected against:** other people on the same network who have no
 credentials; accidental cross-account access inside PocketGit; lost or retired
 backup phones (revoke the device); stale browser sessions after a replica
 imports a snapshot.
 
 **Not meaningfully protected against:** an attacker with physical access to an
-unlocked phone, a compromised Android OS or a malicious app with root; a
-weak admin password; an active network attacker on an untrusted network
-(especially over plain HTTP); denial of service; a compromised dependency.
+unlocked phone, a compromised Android OS or a malicious app with root; a weak
+admin password; an active network attacker on an untrusted network (especially
+over plain HTTP); denial of service; a compromised dependency.
 
 **Out of scope by design:** internet-facing deployment, certificate authority
 provisioning, SSO/OAuth, multi-factor authentication, fine-grained PAT scopes,
-rate limiting, account lockout, email verification or password reset.
+rate limiting, account lockout, e-mail verification or password reset.
 
 ## Credentials at a glance
 
 | Credential | Used for | Server-side storage | Revocation |
 |---|---|---|---|
-| Password | Web login; HTTP Basic git | PBKDF2-HMAC-SHA256 + per-user salt | Disable the user (no password change/reset UI in v1.2) |
-| Browser session | Web GUI cookie `pocketgit_session` | SHA-256 hash in sessions table, 30-day TTL | Logout; snapshot import clears sessions; disabling user invalidates access |
+| Password | Web login; HTTP Basic git; SSH | PBKDF2-HMAC-SHA256 + per-user salt | Disable the user (there is no password change or reset) |
+| Browser session | Web GUI cookie `pocketgit_session` | SHA-256 hash in sessions table, 30-day TTL | Sign out; a snapshot import clears sessions; disabling the user invalidates access |
 | Personal access token (PAT) | HTTP git password / API Bearer | Prefix shown, full token SHA-256 hashed | Delete in Account → Tokens; shown once |
-| Invite code | Registration | SHA-256 hash, single use, 7-day TTL | Delete invite; code invalid after use or expiry |
+| Invite code | Registration | SHA-256 hash, single use, 7-day TTL | Delete invite; invalid after use or expiry |
 | SSH public key | SSH git | Stored public key + fingerprint | Delete in Account → SSH keys |
-| Backup pairing token | Snapshot, LFS download, read-only git fetch | Per-device hash; raw token device-local for notifying that replica | Revoke that device in phone Backup / web Server admin — immediate |
+| Backup pairing token | Snapshot, LFS download, read-only git fetch | Per-device hash; the raw token stays on the primary, to notify that replica | Revoke that device in phone Backup / web Server admin — immediate |
 
 - Tokens are **not scoped**; a PAT has the same rights as its user.
 - Passwords are never stored in plaintext and password hashes are salted
-  PBKDF2. A snapshot contains those hashes — a weak password is still a risk
+  PBKDF2. A snapshot contains those hashes, so a weak password is still a risk
   after snapshot access.
-- Pairing tokens have **no expiry**. Each device has its own, created by
-  Generate pairing code. Deleting the backup_peers row revokes it immediately.
+- Registration is invite-only. Pairing tokens have **no expiry**; each device
+  has its own, created by Generate pairing code. Deleting the backup peer row
+  revokes it immediately.
 - Session cookies are HttpOnly and SameSite=Lax, and carry `Secure` whenever
-  HTTPS is enabled. HTTPS is optional and self-signed; on a plain HTTP setup
-  the cookie has no `Secure` flag. Expired sessions are pruned at login.
+  HTTPS is enabled. Expired sessions are pruned at login.
 
 ## Authorization
 
 - Global admins can do everything. Repository access is resolved from global
   admin → owner → organization role → team access → direct collaborator
-  (highest wins). Repo roles: READ, WRITE, ADMIN. Issue creation is available
-  with view access.
+  (highest wins). Repo roles: READ, WRITE, ADMIN. Issues can be opened with
+  view access.
 - A **replica** is read-only: REST mutations, git receive-pack, LFS upload and
   SSH push are rejected. `/health` reports the role and the web UI shows a
   banner.
 - Public repositories are readable anonymously (web + git). Private ones need
   a valid user (or, for replica sync only, a backup token).
-- `visibility` must be exactly `public` or `private`. An unknown value is
-  rejected; it used to fall back to public.
+- `visibility` must be exactly `public` or `private`; an unknown value is
+  rejected rather than mapped to a default.
 - A backup token grants snapshot export (entire metadata), LFS object
-  downloads and `git-upload-pack` for all repositories, including private.
-  It cannot authenticate as a user, upload, or push.
+  downloads and `git-upload-pack` for all repositories, including private. It
+  cannot authenticate as a user, upload, or push.
+- Disabling an account ends its sessions and tokens at once.
 
 ## Transport
 
 - Default HTTP sends credentials and content in clear text. Use HTTPS in
   Settings (self-signed certificate) or, preferably, a private VPN (e.g.
-  Tailscale). There is no public CA integration; browsers warn.
+  Tailscale).
+- The HTTPS certificate names `PocketGit`, `localhost` and `127.0.0.1`, not
+  the phone's address. Browsers can continue past their warning. Git clients
+  cannot verify it on the phone's address, so they must skip verification for
+  the command — which encrypts but does not authenticate — or go through a
+  VPN.
 - The replica sync channel accepts exactly the primary's certificate. The
   pairing QR carries its SHA-256 and the replica pins it; a manual URL + token
   pairing learns the certificate on its first successful sync (trust on first
   use). A different certificate later ends the sync with a message asking to
   pair again, so the pairing token — which opens every private repository —
-  is not shown to whoever else answers at that address. Regenerating the
-  primary's certificate therefore means re-pairing its replicas.
+  is not shown to whoever else answers at that address. A new certificate
+  (after a reinstall or cleared storage) therefore means re-pairing the
+  replicas.
 - Request bodies are bounded: the git, blob, diff, upload and LFS limits are
   listed in the [API reference](api.md#conventions). A malformed request is
-  answered 400 with a reason, never 500.
-- SSH uses public-key or password auth on port 2222 by default. SSH clients
-  record the host key in `known_hosts` on first connection (trust on first
-  use); compare it out-of-band if you already know the fingerprint.
-- Web hooks are outbound HTTP(S) requests from the phone; configure only URLs
+  answered 400 with a reason.
+- SSH uses public-key or password auth on port 2222 by default. The host key
+  is generated on the phone and the app does not display its fingerprint, so
+  the first connection is trust on first use; SSH warns if the key ever
+  changes.
+- Webhooks are outbound HTTP(S) requests from the phone; configure only URLs
   you trust. HMAC uses the per-hook secret and `X-PocketGit-Signature`.
+  Redirects are not followed.
 
 ## Data at rest and device loss
 
@@ -88,14 +97,15 @@ rate limiting, account lockout, email verification or password reset.
 - A paired replica stores the same user data (including password hashes). It
   is as sensitive as the primary. Revoking it prevents future fetches but
   cannot erase bytes already copied.
-- Uninstall/clear data deletes the only on-phone copy. A lost phone means a
+- Uninstall or clear data deletes the only on-phone copy. A lost phone means a
   replica or ZIP is your recovery; use a device lock and keep the OS updated.
 
 ## Hardening checklist
 
 1. Use a long, unique admin password; keep it out of shell history.
 2. Prefer PATs for git/API clients; revoke tokens you no longer use.
-3. Use HTTPS or a private VPN; never forward HTTP/SSH to the internet.
+3. Use a private VPN, and never forward HTTP/SSH to the internet. HTTPS adds
+   encryption but its certificate cannot be verified by git clients.
 4. Review Authorized backup devices; revoke anything old or unknown. Treat a
    pairing QR as a password.
 5. Disable accounts you no longer need; delete old invite codes.
@@ -104,14 +114,14 @@ rate limiting, account lockout, email verification or password reset.
 7. Make a replica, verify Last sync OK, and export ZIPs for important repos.
 8. Do not put secrets in public repositories; public means public to this host.
 
-## Known limits (v1.2)
+## Known limits
 
 - No rate limiting, login throttling or account lockout.
-- No MFA, no PAT scopes, no password reset/change UI.
+- No MFA, no PAT scopes, no password change or reset.
 - No CA-issued HTTPS. The sync channel pins the primary's self-signed
   certificate; it does not validate a chain.
 - Logs are an in-memory ring of 200 entries, not a durable audit log.
-- The webhook delivery history has no UI and no retry queue.
+- Webhook deliveries are not retried and have no UI or listing endpoint.
 - This list is intentionally explicit: plan your network accordingly.
 
 For reporting a vulnerability, see [SECURITY.md](../SECURITY.md).

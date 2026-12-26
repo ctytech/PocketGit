@@ -1,8 +1,8 @@
 # Screenshots
 
-Curated captures from the v1.2 verification run on an API 35 emulator. They
-show the real app/server state after the E2E suite, so repository counts and
-user names include test fixtures — the layouts and design system are the point.
+Captures of the real app on an API 35 emulator, taken after a test run, so
+repository counts and user names include test fixtures. The layouts and the
+design system are the point.
 
 | File | View |
 |---|---|

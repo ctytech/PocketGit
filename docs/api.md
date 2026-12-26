@@ -3,12 +3,14 @@
 PocketGit provides a compact JSON API under `/api/v1` for the web GUI and
 automation, alongside git smart HTTP, Git LFS and backup endpoints outside
 that prefix. This page is the lookup reference: [Architecture](architecture.md)
-explains the moving parts and [Security model](security.md) explains the
-credential model. The route tables below are the normative contract; there is
-no separate generated OpenAPI document.
+explains the moving parts and [Security model](security.md) the credential
+model. The route tables are the normative contract; there is no generated
+OpenAPI document. Response shapes are typed in `web/src/api.ts`, which the SPA
+uses.
 
-**Base URL** `http://<phone-ip>:<http-port>` (or HTTPS when enabled). **API
-prefix** `/api/v1` unless a table says `/backup/v1`.
+**Base URL** `http://<phone-ip>:<http-port>`, or `https://` on the same port
+when HTTPS is enabled. **API prefix** `/api/v1` unless a table says
+`/backup/v1`.
 
 ## Quick start
 
@@ -18,14 +20,13 @@ curl -s "$BASE/api/v1/health"
 
 # Log in; the response sets the pocketgit_session cookie.
 curl -s -c /tmp/pg.cookie -H 'Content-Type: application/json' \
-  -d '{"username":"admin","password":"password123"}' \
+  -d '{"username":"admin","password":"<password>"}' \
   "$BASE/api/v1/auth/login"
 
 curl -s -b /tmp/pg.cookie "$BASE/api/v1/repos"
 ```
 
-Replace the sample credentials. A personal access token works for API clients:
-`-H 'Authorization: Bearer <PAT>'`.
+A personal access token works for API clients: `-H 'Authorization: Bearer <PAT>'`.
 
 ## Conventions
 
@@ -37,10 +38,9 @@ Replace the sample credentials. A personal access token works for API clients:
 - **Payloads.** JSON request and response bodies in UTF-8 unless a route says
   multipart. Send `Content-Type: application/json` for JSON bodies. Errors are
   `{"error":"message"}` with an HTTP status 400/401/403/404/409/413/422/500.
-- **Timestamps** are epoch milliseconds. IDs are database integers. All
-  routes use lower-case route path except the literal top-level groups
-  shown (`/api/v1`, `/backup/v1`); owner and repo names match
-  case-insensitively and resolve to the canonical spelling.
+- **Timestamps** are epoch milliseconds. IDs are database integers. Owner and
+  repository names match case-insensitively and resolve to the canonical
+  spelling.
 - **Lists are not paginated.** PocketGit is a personal host, so list endpoints
   return the complete visible array. Do not treat array order as stable
   except where documented.
@@ -54,7 +54,9 @@ Replace the sample credentials. A personal access token works for API clients:
 - **Validation is strict.** An unknown enum value (`visibility`, `state`,
   `role`, `access`), a blank title or comment, a malformed webhook URL or
   release tag is 400 with the reason; nothing falls back to a default that
-  would widen access.
+  would widen access. Usernames are 1–32 of `A-Z a-z 0-9 . _ -` and passwords
+  need 8 or more characters. Repository, organization and team names are 1–100
+  of the same characters, do not start with `.` or `-` and contain no `..`.
 - **Size limits** answer 413 with the limit in the message:
 
   | What | Limit |
@@ -63,7 +65,7 @@ Replace the sample credentials. A personal access token works for API clients:
   | One file's patch in a diff | 512 KiB (`truncated: true` on that file) |
   | `POST …/upload` archive | 256 MiB compressed, 1 GiB expanded |
   | `POST …/releases/{tag}/assets` | 512 MiB per asset |
-  | Git push over HTTPS | 1 GiB per push (larger history: Git LFS or several pushes) |
+  | Git push over HTTP(S) | 1 GiB per push (larger history: Git LFS or several pushes) |
   | Git LFS object | 100 MiB |
 
 - **History changed through the API reaches hooks and replicas.** A merge, a
@@ -71,12 +73,10 @@ Replace the sample credentials. A personal access token works for API clients:
   webhooks, appear in `/activity` and notify paired replicas, exactly like a
   git push.
 
-Base path for REST: `/api/v1` unless noted. JSON bodies. The web UI
-authenticates with the `pocketgit_session` cookie (set on login); the same
-endpoints also accept `Authorization: Bearer <PAT>`. Git HTTP
+The web UI authenticates with the `pocketgit_session` cookie set on login;
+the same endpoints also accept `Authorization: Bearer <PAT>`. Git HTTP
 (`/<owner>/<repo>.git/*`) uses Basic auth (password or PAT) and is documented
-below alongside Git LFS. Errors are `{ "error": "<message>" }` with a suitable
-HTTP status. All timestamps are epoch milliseconds.
+below alongside Git LFS.
 
 **Token summary.** Browser sessions and PATs belong to users. Per-device
 backup tokens are separate: a valid token is accepted for read-only git
@@ -93,13 +93,9 @@ never a user session, never allows push and does not expire. Revoke it with
   "role": "PRIMARY", "httpPort": 8080, "sshPort": 2222, "httpsEnabled": false }
 ```
 
-`role` is `PRIMARY` or `REPLICA`. The web UI uses this to show the read-only
+`role` is `PRIMARY` or `REPLICA`; the web UI uses it to show the read-only
 replica banner. `GET /backup/v1/status` returns `{"role":"PRIMARY"|"REPLICA"}`
 and requires a pairing/primary token.
-
-Other GET endpoints: any visible repository metadata, trees and blobs need
-only the appropriate view permission; private content without auth returns
-401/403.
 
 ## Auth / account
 
@@ -107,16 +103,15 @@ only the appropriate view permission; private content without auth returns
 |---|---|---|---|
 | POST | `/auth/login` | none | `{username, password}` → 200 `{user}` + session cookie |
 | POST | `/auth/logout` | session | clears cookie |
+| POST | `/auth/register` | none | `{inviteCode, username, password}` → 201 `{user}`; 400 for a bad code, 409 when the username is taken; 403 on a replica |
 | GET | `/auth/me` | session | current user or 401 |
-| POST | `/auth/register` | none | `{inviteCode, username, password}` → creates user |
 
 The login cookie is `HttpOnly`, `SameSite=Lax` and, when HTTPS is enabled,
-`Secure`. Registration is refused (403) on a replica, whose users are the
-primary's to manage. An account with a damaged password row simply fails to
-log in; it cannot crash the login route.
+`Secure`. Registration is invite-only; a replica's users are the primary's to
+manage.
 
 | Method | Path | Auth | Body / notes |
-|---|---|---|
+|---|---|---|---|
 | GET | `/account/tokens` | session | list PATs (prefix + createdAt, never secret) |
 | POST | `/account/tokens` | session | `{name}` → `{id, token}` (shown once) |
 | DELETE | `/account/tokens/{id}` | session | revoke |
@@ -134,20 +129,21 @@ log in; it cannot crash the login route.
 | POST | `/admin/invites` | admin → `{id, code, expiresAt}` (shown once) |
 | DELETE | `/admin/invites/{id}` | admin |
 | GET | `/admin/server` | admin |
-| PATCH | `/admin/server` | admin |
-| GET | `/admin/logs` | admin |
+| PATCH | `/admin/server` | admin + PRIMARY |
+| GET | `/admin/logs` | admin → `[{id, time, level, message}]`, newest first, 200 at most |
+
+Disabling a user ends their sessions and tokens immediately.
 
 `GET /admin/server` returns:
 `{running, httpPort, httpsEnabled, sshPort, serverRole, syncIntervalMinutes,
 storagePath, version, localUrl, storage: {repoCount, gitBytes, lfsCount,
 lfsBytes, assetsBytes, freeBytes}}`.
 `PATCH /admin/server` accepts `{httpPort?, httpsEnabled?, sshPort?,
-syncIntervalMinutes?}`; ports 1–65535 (18080 is reserved: behind HTTPS the
-engine itself listens there on loopback), interval 1–1440, HTTP and SSH ports
-must differ (invalid → 400). **These are device-local settings:** changing ports or
-HTTPS only takes effect after stopping and starting the server on the host
-phone. The web GUI intentionally shows them read-only; the PATCH endpoint
-remains for automation.
+syncIntervalMinutes?}` → 204; ports 1–65535 with 18080 reserved (behind HTTPS
+the engine itself listens there on loopback), interval 1–1440, HTTP and SSH
+ports must differ (invalid → 400). These are device-local settings: changed
+ports or HTTPS take effect after stopping and starting the server on the host
+phone. The web GUI shows them read-only; the PATCH endpoint is for automation.
 
 ## Repositories
 
@@ -155,19 +151,19 @@ remains for automation.
 |---|---|---|
 | GET | `/repos` | public repos only when anonymous; all visible when signed in |
 | GET | `/repos?owner=<name>` | `<name>` may be a username or org name |
-| POST | `/repos` | session: `{name, description, visibility: "public"\|"private", initializeReadme}` |
+| POST | `/repos` | session + PRIMARY: `{name, description, visibility: "public"\|"private", initializeReadme}` → 201 `RepoDto`; 409 when the name exists |
 | GET | `/repos/{owner}/{repo}` | metadata |
 | PATCH | `/repos/{owner}/{repo}` | owner/admin: `{description?, visibility?}` |
 | DELETE | `/repos/{owner}/{repo}` | owner/admin; also deletes LFS + release assets |
 | GET | `/repos/{owner}/{repo}/tree?ref=&path=` | file listing at ref |
 | GET | `/repos/{owner}/{repo}/blob?ref=&path=` | file content (text, base64 `contentBase64`) |
-| GET | `/repos/{owner}/{repo}/commits?ref=&path=` | commit history (newest first) |
+| GET | `/repos/{owner}/{repo}/commits?ref=&path=&limit=` | commit history (newest first) |
 | GET | `/repos/{owner}/{repo}/commits/{sha}` | single commit |
 | GET | `/repos/{owner}/{repo}/diff?from=&to=` | unified diff |
 | GET | `/repos/{owner}/{repo}/branches` | branch names |
 | GET | `/repos/{owner}/{repo}/tags` | tag names + target sha |
 | POST | `/repos/{owner}/{repo}/tags` | writer: `{name, ref}` |
-| DELETE | `/repos/{owner}/{repo}/tags/{name}` | writer |
+| DELETE | `/repos/{owner}/{repo}/tags/{name}` | writer; 404 when no such tag exists |
 | GET | `/repos/{owner}/{repo}/lfs` | view: `{objects: [{oid,size,createdAt}], totalBytes, limitBytes}` |
 | GET | `/repos/{owner}/{repo}/archive?ref=` | view: ZIP of the tree (Content-Disposition attachment) |
 | GET | `/repos/{owner}/{repo}/collaborators` | owner/admin |
@@ -183,27 +179,29 @@ remains for automation.
 Notes on the repository routes:
 
 - `visibility` must be `public` or `private` on create and `PATCH`; anything
-  else is 400. (It used to fall back to public.)
+  else is 400.
 - `GET …/commits?limit=` is clamped to 1–500 (default 100).
-- `DELETE …/tags/{name}` answers 404 when no such tag exists. Tags created
-  here and releases are tagged as the acting user.
+- Tags created here and releases are tagged as the acting user.
 - `POST …/upload` and `GET …/archive` stream: the archive is spooled to a
   file before it is committed, and the ZIP is written to the response as it
   is produced, so large repositories never need to fit in the phone's heap.
 - `DELETE /repos/{owner}/{repo}` removes every row in one transaction, including
   webhook deliveries and LFS metadata, then the working copy and files.
 
-## Issues
+## Issues and labels
 
 `{owner}/{repo}/issues` — GET (list, `?state=open|closed|all`), POST
 (`{title, body}`), GET `/{number}`, PATCH `/{number}` (`{title?, body?, state?}`),
 POST `/{number}/comments` (`{body}`), GET `/{number}/comments`, GET
 `/{number}/labels` (JSON array of label names), PUT `/{number}/labels`
-(`{labels: [names]}`). Labels are managed per repo: GET/POST
-`/repos/{owner}/{repo}/labels` (color `#rrggbb`).
+(`{labels: [names]}`).
 
 Titles are 1–512 characters, comments and bodies up to 64 KiB; `state` is
 `open` or `closed`. Numbers start at 1 and are never reused.
+
+Labels are managed per repository: GET/POST `/repos/{owner}/{repo}/labels`
+(owner/admin to create). A label is `{name, color}`: a name of 1–100
+characters and a `#rrggbb` color (`#2563eb` when omitted).
 
 ## Forks, stars, follows, activity
 
@@ -215,11 +213,10 @@ Titles are 1–512 characters, comments and bodies up to 64 KiB; `state` is
 | POST / DELETE | `/repos/{owner}/{repo}/star` | session + view | star / unstar |
 | GET | `/repos/{owner}/{repo}/watch` | view | `{watching}` |
 | POST / DELETE | `/repos/{owner}/{repo}/watch` | session + view | follow / unfollow |
-| GET | `/activity` | session | events for repos the user can view |
-| GET | `/activity?scope=following` | session | only repos the user follows |
+| GET | `/activity` | session | the latest 100 events for repos the user can view |
+| GET | `/activity?scope=following` | session | the same, limited to repos the user follows |
 
-The API keeps the historical `watch` path name; the UI labels it **Follow**.
-Unlike before, `scope=following` actually filters the feed.
+The endpoint is named `watch`; the UI calls it **Follow**.
 
 ## Pull requests (same-repo and cross-repo)
 
@@ -232,10 +229,12 @@ for a fork-to-upstream PR), GET `/{number}`, PATCH `/{number}`
 
 - The author must be able to view the base repository (and the head, for a
   fork PR). A same-repo PR also needs write access.
-- `PATCH` accepts `state: "open"` or `"closed"`. A merged PR cannot be
-  reopened (409); `merged` is only ever set by the merge route.
+- `PATCH` accepts `state: "open"` or `"closed"`; the author or a repository
+  admin. A merged PR cannot be reopened (409); `merged` is only ever set by the
+  merge route.
 - `/{number}/diff` is a three-dot diff against the merge base of the two
   branches, so it shows the PR's own changes, not commits already on the base.
+  A file whose patch exceeds 512 KiB comes back with `truncated: true`.
 - `merge` on a PR that is not open is 409. In one repository it fast-forwards
   when it can and creates a merge commit otherwise; a head already contained in
   the base is reported as merged at the base tip. Cross-repo merges always
@@ -250,31 +249,35 @@ collaborator. Team access is `READ` / `WRITE` / `ADMIN`.
 | Method | Path | Auth | Notes |
 |---|---|---|---|
 | GET | `/orgs` | session | Orgs the caller belongs to |
-| POST | `/orgs` | session | `{name, description}` → creator becomes OWNER |
+| POST | `/orgs` | session + PRIMARY | `{name, description}` → creator becomes OWNER |
 | GET | `/orgs/{name}` | session | Org metadata + caller role |
 | POST | `/orgs/{name}/repos` | org owner | Create a repo under the org |
 | GET | `/orgs/{name}/members` | member | List members |
 | POST / DELETE | `/orgs/{name}/members/{username}` | org owner | `{role: "OWNER"\|"MEMBER"}`; last owner protected |
 | GET / POST | `/orgs/{name}/teams` | member / org owner | list / create `{name, description}` |
-| GET / PATCH / DELETE | `/orgs/{name}/teams/{teamId}` | member / org owner | |
+| GET / PATCH / DELETE | `/orgs/{name}/teams/{teamId}` | member / org owner | PATCH: `{name?, description?}` |
 | GET / POST / DELETE | `/orgs/{name}/teams/{teamId}/members[/{username}]` | member / org owner | Added user must be an org member |
 | GET | `/orgs/{name}/teams/{teamId}/repos` | member | Team repo access list |
 | PUT / DELETE | `/orgs/{name}/teams/{teamId}/repos/{owner}/{repo}` | org owner | `{access: "READ"\|"WRITE"\|"ADMIN"}`; org repos only |
 
 ## Releases
 
-`{owner}/{repo}/releases` — GET list, POST `{tag, name, body}` (writer),
+`{owner}/{repo}/releases` — GET list, POST `{tag, name?, body?}` (writer),
 GET `/{tag}`, POST `/{tag}/assets` (multipart `file`, writer),
 GET `/{tag}/assets/{assetId}/download` (view). The web Releases tab can
 create releases, upload assets and download them.
 
 A release tag must be a valid git tag without `/` and without a leading `-`
 (it is addressed as one path segment). The tag is created at the default
-branch tip if it does not exist yet; a release for an existing tag is 409.
+branch tip if it does not exist yet; a release is attached to an existing tag
+without moving it. `name` defaults to the tag. A second release for the same
+tag is 409.
 
 ## Search
 
-`GET /search?q=&type=repos|code|commits` (default `repos`).
+`GET /search?q=&type=repos|code|commits` (default `repos`). Code and commit
+search scan the default branch of each repository the caller can see, skip
+files above 256 KiB and return at most 100 hits.
 
 ## Webhooks
 
@@ -284,26 +287,25 @@ signed `X-PocketGit-Signature: sha256=…` (HMAC of raw body when secret set).
 
 `url` must be an `http(s)` URL with a host and at least one event is
 required. Redirects are not followed, so a signed body never travels to a
-host nobody configured. The newest 50 deliveries are kept per hook; deleting
-the hook deletes its history.
+host nobody configured. The newest 50 deliveries are kept per hook; they are
+not retried, have no listing endpoint, and go when the hook is deleted.
 
 ## Admin backup devices
 
 | Method | Path | Auth | Notes |
 |---|---|---|---|
 | GET | `/admin/backup` | admin | `PeerDto[]`: `{id,label,url,pairedAt,lastSyncAt,lastSyncOk}` |
-| POST | `/admin/backup/pairing` | admin + PRIMARY | create a new device with its own token → `{url, token, cert}` (**no expiresAt**) |
+| POST | `/admin/backup/pairing` | admin + PRIMARY | create a new device with its own token → `{url, token, cert}`; no expiry |
 | DELETE | `/admin/backup/peers/{id}` | admin + PRIMARY | revoke that device (204); 404 if missing |
 
-Generating a code creates a new authorized peer "`Backup device N`" with a
-unique random token. The token is valid until that device is revoked. Phone
-and web admin can both generate and revoke. The phone web admin panel also
-lists the current devices.
+Generating a code creates a new authorised peer "`Backup device N`" with a
+unique random token, valid until that device is revoked. Phone and web admin
+can both generate and revoke.
 
 `cert` is the SHA-256 of the primary's HTTPS certificate (null over HTTP).
 The phone's pairing QR carries it and the replica pins it; a manual URL +
-token pairing learns the certificate on its first successful sync instead.
-A phone only becomes a replica after that first sync has succeeded.
+token pairing learns the certificate on its first successful sync instead. A
+phone only becomes a replica after that first sync has succeeded.
 
 ## Backup (replica sync, token auth)
 
@@ -320,7 +322,7 @@ authenticates with the primary token the replica saved at pairing time.
 | POST | `/backup/v1/demote` | old primary accepts promotion of a replica (becomes REPLICA) |
 | GET | `/backup/v1/status` | `{"role": "PRIMARY"\|"REPLICA"}` |
 
-The snapshot JSON now has `lfsObjects`: `[{repoId, oid, size, createdAt}]`.
+The snapshot JSON includes `lfsObjects`: `[{repoId, oid, size, createdAt}]`.
 After importing a snapshot a replica downloads missing LFS files through the
 backup LFS route, and missing release asset files through the asset route.
 `X-PocketGit-Replica-Url` records the replica base URL on its peer (for

@@ -1,9 +1,10 @@
 # Architecture
 
 PocketGit is a self-contained git host that runs as a single Android
-application. This page is the technical map: components, storage, protocols and
-the reasoning behind the non-obvious parts. Product decisions are recorded in
-[Decisions](decisions.md) and exact HTTP shapes are in [API](api.md).
+application. This page is the technical map: components, storage, protocols
+and the reasoning behind the non-obvious parts. The reasoning behind product
+choices is in [Design decisions](decisions.md); exact HTTP shapes are in
+[API](api.md).
 
 ## System map
 
@@ -39,15 +40,17 @@ it builds the database, `GitService`, `StorageManager`, `LfsStore`,
 `AuthService`, `WebhookService`, `SyncEngine`, `ServerServices`, the SSH
 server and `PocketGitServer`.
 
-`PocketGitService` is a foreground service with type `specialUse`; it calls
-`PocketGitServer.start()` and cancels the sync timer on stop. Start and stop
-are serialised by a lifecycle mutex, so a stop that lands during a start waits
-for it and then really shuts the engine down. A failed start (port taken,
-unreadable certificate) tears down whatever came up, logs `Server start
-failed on port N: …` and returns false; the service then stops itself instead
-of showing a "running" notification with nothing behind it. `BootReceiver`
-(optional, `server.auto_start`) starts the same service after
-`BOOT_COMPLETED` / `MY_PACKAGE_REPLACED`.
+`PocketGitService` is a foreground service of type `specialUse`. It calls
+`PocketGitServer.start()` and cancels the sync timer on stop.
+
+- Start and stop are serialised by a lifecycle mutex: a stop that lands
+  during a start waits for it, then really shuts the engine down.
+- A failed start (port taken, unreadable certificate) tears down whatever
+  came up, logs `Server start failed on port N: …` and returns false. The
+  service then stops itself instead of showing a "running" notification with
+  nothing behind it.
+- `BootReceiver`, gated by `server.auto_start`, starts the same service after
+  `BOOT_COMPLETED` and `MY_PACKAGE_REPLACED`.
 
 ## Request paths
 
@@ -60,10 +63,10 @@ of showing a "running" notification with nothing behind it. `BootReceiver`
 | Backup | `/backup/v1/*` | token-authenticated snapshot, assets, LFS, demote, status, sync-request |
 | SSH | configurable port (2222) | `git-upload-pack` / `git-receive-pack` commands only |
 
-Git/LFS route patterns are exact, not tailcards: a tailcard there previously
-swallowed `/assets/*.js` and broke the SPA. The SPA fallback uses
-`call.request.path()` (Ktor 3's tailcard parameter is unreliable) and returns
-404 for missing file-like assets instead of HTML.
+Git and LFS route patterns are exact rather than tailcards: a tailcard would
+also capture SPA assets such as `/assets/*.js`. The SPA fallback uses
+`call.request.path()` (Ktor 3's tailcard parameter is unreliable) and answers
+404 for missing file-like paths instead of HTML.
 
 ### Request pipeline and git transfers
 
@@ -74,13 +77,10 @@ accept and pump other connections.
 
 Git pack exchanges never sit in the heap: a clone's pack is streamed to the
 response with `respondOutputStream` as JGit writes it, and a push is spooled
-to a temporary file (1 GiB cap) before `ReceivePack` indexes it. The upload-pack
-negotiation itself is read whole with a 16 MiB cap. Post-push work
-(webhooks, replica notifications) runs on a background scope, so a slow or
-unreachable receiver never holds a push response or an SSH channel open. The
-same ref update happens behind git's back when the API merges a PR, commits an
-upload, syncs a fork or creates a tag: those go through the same
-`PushHandler`, so hooks and replicas hear of them too.
+to a temporary file (1 GiB cap) before `ReceivePack` indexes it. The
+upload-pack negotiation itself is read whole with a 16 MiB cap. Post-push
+work (webhooks, replica notifications) runs on a background scope, so a slow
+or unreachable receiver never holds a push response or an SSH channel open.
 
 A `PreReceiveHook` shared by HTTP and SSH refuses to delete the branch HEAD
 points at: a bare repository without its default branch has nothing to clone.
@@ -90,19 +90,21 @@ points at: a bare repository without its default branch has nothing to clone.
 Ktor 3.0.3 exposes no `ssl()` connector here. In HTTPS mode Ktor binds
 `127.0.0.1:18080`; a pure-JDK `TlsProxy` terminates TLS on the configured
 port with a generated PKCS12 certificate and pumps both directions
-concurrently. Running the pumps sequentially deadlocked the response.
+concurrently — HTTP is full-duplex, so pumping one direction at a time
+deadlocks an exchange.
 
 Each open connection parks two threads in blocking reads for as long as it
 lasts, so the proxy has its own thread pool rather than `Dispatchers.IO`,
 which also serves request handlers and streamed bodies. `stop()` closes the
-listener and every tracked socket: cancelling threads alone never unblocks a
-socket read. A handshake that never starts times out after 30 s.
+listener and every tracked socket, because cancelling threads alone never
+unblocks a socket read. A handshake that never starts times out after 30 s.
 
-`CertGenerator` writes the keystore atomically and names the server in a
-`subjectAltName` extension (browsers match the host against it, never the CN,
-so a certificate without it cannot even be clicked through), plus `localhost`
-and `127.0.0.1`. At start the keystore is replaced when it is unreadable,
-issued for another server name, or within 30 days of expiry.
+`CertGenerator` writes the keystore atomically. The certificate carries a
+`subjectAltName` extension — browsers match the host against it, never the
+CN — naming the server (`PocketGit`), `localhost` and `127.0.0.1`. At start
+the keystore is replaced when it is unreadable or within 30 days of expiry.
+The phone's own address is not in the certificate; see the
+[Security model](security.md#transport).
 
 ## Storage and data
 
@@ -116,21 +118,25 @@ filesDir/pocketgit.db                       Room metadata (schema v3)
 ```
 
 JGit needs real `java.io.File` paths, so this is the single working store.
-The old SAF mirror was removed: it was best-effort, never auto-restored, and
-omitted LFS. Uninstall or clear-data deletes every hosted byte. A replica and
-ZIP download are the copy mechanisms. Repository deletion removes its git
-directory, LFS rows/files and release-asset directory.
+There is no shared-folder mirror: a copy outside the sandbox would be
+best-effort, would not restore by itself and would omit LFS. Uninstall or
+clear-data deletes every hosted byte; a replica and a ZIP download are the
+copy mechanisms. Repository deletion removes its git directory, its LFS rows
+and files and its release-asset directory.
 
-**Room v3** includes the original account/repository/issue/PR/release/webhook
-tables, organizations/teams, stars/follows/activity, plus:
-- `lfs_objects (repoId, oid, size, createdAt)` — composite primary key;
-- `backup_peers.token` — raw per-device token (device-local only);
-- `backup_peers.tokenHash` — SHA-256 used for validation.
+**Room schema version 3** holds the account, repository, issue, pull request,
+release and webhook tables; organizations and teams; stars, follows and
+activity; and:
 
-`MIGRATION_1_2` added orgs/teams/forks/stars/watches/activities.
-`MIGRATION_2_3` adds `lfs_objects` and the token column, backfilling legacy
-tokens from the old settings key. Other migrations are explicit; destructive
-migration is only a fallback for unrecoverable dev DBs.
+- `lfs_objects (repoId, oid, size, createdAt)` with a composite primary key;
+- `backup_peers.token`, the raw per-device token, used only to notify that
+  replica;
+- `backup_peers.tokenHash`, the SHA-256 used to validate it.
+
+Migrations from schema versions 1 and 2 are shipped.
+`fallbackToDestructiveMigration()` is wired in as the last resort for a
+database with no migration path: it discards every table, which is why a
+downgrade is unsupported.
 
 ### What a snapshot contains
 
@@ -166,18 +172,20 @@ See [Security model](security.md) for threat model and limitations.
   servlet): `info/refs?service=...`, `POST .../git-upload-pack` and
   `git-receive-pack`. The HTTP handlers set `setBiDirectionalPipe(false)`;
   401 responses carry `WWW-Authenticate: Basic`; gzip-compressed request
-  bodies are inflated. Connections close after each response because
-  Android's `HttpURLConnection` hung reusing keep-alive after git POSTs.
+  bodies are inflated. Every git response carries `Connection: close`, because
+  Android's `HttpURLConnection` can stall when it reuses a keep-alive
+  connection for the next git POST.
 - Upload-pack allows anonymous view of public repos, a user with view access,
   or a valid backup token (read-only). Receive-pack requires a real user with
-  write access on a primary. `ReceivePack.postReceiveHook` records activity
-  and timestamps, runs webhooks, and (on a primary) notifies replicas.
-- **SSH** uses Apache MINA sshd; only the two git commands are allowed.
-  Ed25519 and RSA pushing/cloning were verified. SSH has no LFS authenticate
-  command, so LFS is HTTP(S)-only.
-- **Archive upload** clones to a temp directory, validates zip-slip targets,
-  writes the tree, commits (default branch) and pushes. ZIP export walks the
-  tree into a `ZipOutputStream`.
+  write access on a primary. After a push has landed, `PushHandler` records
+  the activity, then runs webhooks and notifies replicas in the background.
+- **SSH** uses Apache MINA sshd; only the two git commands are allowed. RSA
+  and Ed25519 keys are accepted. SSH has no LFS authenticate command, so LFS
+  is HTTP(S)-only.
+- **Archive upload** spools the archive to a temporary file, reads it once,
+  rejects zip-slip targets and writes a tree in git's canonical order plus a
+  commit on the default branch of the bare repository. ZIP export walks the
+  tree into a `ZipOutputStream` that streams to the response.
 
 ## Git LFS
 
@@ -215,33 +223,42 @@ GET  /<owner>/<repo>.git/info/lfs/objects/<oid>
 writes. Promotion is manual.
 
 **Pairing.** Generating a code creates a new `backup_peers` row and a random
-token; the QR is `{type:"pocketgit-pair", url, token}` (the URL uses
-`https://` when HTTPS is enabled; `localIpAddress()` prefers Wi-Fi/Ethernet
-over cellular). There is no expiry. Each device has its own token. Validation
-is a hash lookup in `backup_peers`; revocation deletes that row and takes
-effect immediately for snapshot, LFS and git upload-pack. `backup_peers` is
-never in a snapshot.
+token; the QR is `{type:"pocketgit-pair", url, token, cert}` (the URL uses
+`https://` when HTTPS is enabled; `cert` is the certificate's SHA-256, absent
+over HTTP; `localIpAddress()` prefers Wi-Fi/Ethernet over cellular). There is
+no expiry. Each device has its own token. Validation is a hash lookup in
+`backup_peers`; revocation deletes that row and takes effect immediately for
+snapshot, LFS and git upload-pack. `backup_peers` is never in a snapshot.
 
 **Pull.** `SyncEngine.pullFromPrimary(base, token)`:
 
 1. `GET /backup/v1/snapshot` with `Authorization: Bearer <token>`,
    `X-PocketGit-Replica-Url` and `X-PocketGit-Device`.
-2. For every repo in the snapshot (resolve owner names from snapshot, not
-   local DB): smart-HTTP upload-pack via a raw socket, writing a packfile,
-   force-updating refs. Empty repos create a bare repo and default-branch HEAD.
-   JGit's own HTTP transport stalled on Android between info/refs and upload.
+2. For every repo in the snapshot (owner names resolved from the snapshot,
+   not the local database): `RepoMirror.fetch` over a raw socket. It fetches
+   the ref advertisement and transfers nothing when it matches the local
+   refs. Otherwise it requests a pack with `have` lines for up to 32 local
+   refs followed directly by `done`, imports it, moves every advertised ref
+   to its sha and deletes refs the primary no longer has — only once every
+   advertised object is present locally. Empty repos become a bare repo with
+   a default-branch HEAD. JGit's own HTTP transport is not used: it stalls on
+   Android between `info/refs` and the upload.
 3. Import the snapshot in one Room transaction (wipe synced tables, insert
    rows preserving ids, clear sessions). Primary wins.
 4. Download missing release assets via `/backup/v1/asset/{id}`.
-5. Download missing LFS objects via `/backup/v1/lfs/{repoId}/{oid}` with
-   streamed file IO.
+5. Download missing LFS objects via `/backup/v1/lfs/{repoId}/{oid}`, streamed
+   to disk.
+6. Remove repositories, assets and LFS objects the primary no longer has,
+   and persist a certificate learned over HTTPS.
 
-**Push notification.** The first snapshot request records the replica's URL
-and device name on its peer row. After each push, the primary sends
-`POST /backup/v1/sync-request` to each peer URL using **that peer's own
-token**. A replica also pulls every `syncIntervalMinutes` and on manual
-`Sync now`. Replica read access includes private and org-owned repos; the
-token is never valid for receive-pack or LFS upload.
+**Timer and push notification.** The first snapshot request records the
+replica's URL and device name on its peer row. After each push, the primary
+sends `POST /backup/v1/sync-request` to each peer URL, authenticated with
+**that peer's own token**. The replica's sync loop starts 5 s after the
+server and then checks every 30 s whether `syncIntervalMinutes` have passed
+since the last sync; **Sync now** pulls immediately. Replica read access
+includes private and org-owned repos; the token is never valid for
+receive-pack or LFS upload.
 
 **Promotion.** The replica calls the old primary's `/backup/v1/demote`
 (best-effort), then flips its role. No automatic failover/quorum exists.
@@ -270,7 +287,7 @@ See [Backup and restore](backup-and-restore.md) for procedures and caveats.
   present, adds `Content-Encoding`/`Vary` and marks hashed assets immutable
   for a year (index is no-cache). Router-view key is `route.path`, so query
   changes (repo tabs/search) are handled by watchers without remounting the
-  page. Initial JS is ~134 kB raw / 51 kB gzip (was 223/76 before this round).
+  page. Initial JS is about 135 kB raw / 51 kB gzip.
 - **Failing fast:** every API request has a 30 s timeout (uploads 10 min), so a
   sleeping or unreachable phone produces a message instead of an endless
   spinner. Unknown paths render a 404 page. A file above the server's preview
@@ -287,7 +304,7 @@ See [Backup and restore](backup-and-restore.md) for procedures and caveats.
   Reusable primitives live in `ui/Theme.kt`; screens in `ui/Screens.kt`.
 - Four tabs: Server (status, URL, QR, SSH), Storage (usage breakdown, repo
   size list), Backup (role block, pairing QR, device revocation, replica form),
-  Settings (always-on, network, sync interval, accessibility to subpages).
+  Settings (always-on, network, sync interval, access to subpages).
   Subpages: Access & invites, Logs, QR scanner. There is no repository
   management on the phone.
 - `MainViewModel` observes StateFlows for server/storage/repos/peers/logs.
@@ -311,10 +328,10 @@ See [Backup and restore](backup-and-restore.md) for procedures and caveats.
   HttpURLConnection-based transport stalls on Android. The mirror tells the
   primary what it already has (`have` lines followed directly by `done`, as
   git sends it), so a sync fetches a small delta pack instead of the whole
-  repository; when nothing moved it skips the transfer entirely. Before each
-  fetch the advertised refs are compared with the local ones, and refs only
-  move once every advertised object is present locally. A flush-pkt between
-  the haves and `done` made JGit answer with a bare ACK and no pack.
+  repository; when nothing moved it skips the transfer entirely. No flush-pkt
+  may separate the haves from `done`: it ends the negotiation round and JGit
+  then answers with a bare ACK and no pack. Before each ref update the
+  advertised objects are checked to be present locally.
 - The HTTPS sync channel pins the primary's certificate instead of trusting
   anything that answers: the pairing QR carries its SHA-256 (`cert`), and a
   manual pairing learns it on the first successful sync. See
@@ -324,27 +341,30 @@ See [Backup and restore](backup-and-restore.md) for procedures and caveats.
 
 - LAN/VPN only; no rate limiting, MFA, CA-issued TLS, PAT scopes, LFS locks,
   LFS over SSH, automatic failover, rename, or rich diff UI.
+- The HTTPS certificate names no phone address, so git clients cannot verify
+  it. The phone does not display its SSH host key fingerprint.
 - Git LFS per-object limit 100 MiB; no total quota beyond disk.
 - Request limits (413 above): 2 MiB blob preview, 512 KiB per patch, 256 MiB
   web upload (1 GiB expanded), 512 MiB release asset, 1 GiB per git push.
 - Snapshot is a full metadata JSON plus repo/LFS fetch, not an encrypted
   backup archive.
-- Webhook only delivers `push`; in-memory logs keep 200 entries.
+- Webhook only delivers `push`; deliveries have no UI or listing endpoint and
+  are not retried. In-memory logs keep 200 entries.
 - Full guidance: [Security](security.md) · [Operations](operations.md) ·
   [Design decisions](decisions.md).
 
-## Verification snapshot
+## Verification
 
-The code is verified with 96 JVM unit tests (95 pass, 1 env-gated skip),
-including an integration test that runs the real git routes on the embedded
-Netty engine with the real `git` CLI (clone, chunked push, default-branch
-protection) and the replica mirror against them (full, unchanged and
-incremental syncs). Earlier rounds also ran the 105-check
-`scripts/e2e_api.py` suite against an API 35 emulator, Chrome
-desktop/mobile screenshots, uiautomator phone checks, real git-lfs 3.8.1 and a
-reboot auto-start check; those have not been repeated on the code from the
-unreleased audit. See [Testing](testing.md) for the reproducible matrix
-and the exact commands.
+The JVM suite has 96 tests: 95 pass, 1 is skipped unless its environment is
+configured. An integration test runs the real git routes on the embedded
+Netty engine with the real `git` CLI — clone, chunked push, default-branch
+protection — and drives the replica mirror against them for a full, an
+unchanged and an incremental sync.
+
+The emulator suites exist but have not been run on the current build:
+`scripts/e2e_api.py`, the two-emulator sync, and the browser and
+phone-console checks. [Testing](testing.md) has the commands and the status
+of each layer.
 
 ---
 

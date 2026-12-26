@@ -1,135 +1,169 @@
-# Decisions
+# Design decisions
 
-Short decision records for choices that shape PocketGit. "Accepted" means the
-behaviour is in the current milestone. This is where product-level changes
-and deliberately removed features are recorded so future work does not
-re-invent them.
+Short records of the choices that shape PocketGit. Each gives the context,
+the decision and what follows from it, so the same question is not reopened by
+accident and a change is made knowingly.
 
-## D-001 — Phone as host console; web as workspace
+## D-001 — The phone is the host console; the web app is the workspace
 
-**Status:** Accepted (v1.2 refocus).
-**Context:** On a phone, repo editing is cramped; duplicate admin flows had
-inconsistent permission checks.
-**Decision:** The native app owns server lifecycle, connection details,
-storage health, backups, network settings, accounts and logs. Repository
-creation/editing/issue/PR/release UI lives only in the web workspace.
-**Consequence:** No phone repo create/delete buttons (removed with owner
-approval); phone screens are simpler and respect the same API rules.
+**Context:** Editing repositories on a phone is cramped, and duplicating admin
+flows in two places led to inconsistent permission checks.
 
-## D-002 — App-private storage only; remove SAF mirror
+**Decision:** The native app owns the server lifecycle, connection details,
+storage health, backups, network settings, accounts and logs. Creating and
+reviewing repositories — files, issues, pull requests, releases — lives only
+in the web workspace.
 
-**Status:** Accepted (v1.2, owner-approved removal of the old mirror).
-**Context:** JGit needs real files, so hosting uses `filesDir`. The old
-"SAF folder mirror" was best-effort, never restored automatically, did not
-clean stale copies and omitted LFS.
-**Decision:** Files live only in app-private storage:
-`filesDir/repos`, `filesDir/release-assets`, `filesDir/lfs`, plus Room.
-No shared folder picker.
-**Consequence:** Uninstall deletes data — the app warns and backup/ZIP is the
-copy mechanism. Storage is one coherent source of truth.
+**Consequences:** No repository create or delete buttons on the phone. The
+phone screens stay simple and go through the same API rules as everyone else.
+
+## D-002 — App-private storage only
+
+**Context:** JGit needs real files, so hosting uses `filesDir`. A mirror to a
+user-chosen shared folder (Android SAF) would be best-effort, would not
+restore by itself, would not clean stale copies and would omit LFS objects: a
+false sense of safety.
+
+**Decision:** Files live only in app-private storage: `filesDir/repos`,
+`filesDir/release-assets`, `filesDir/lfs`, plus the Room database. There is no
+shared-folder picker.
+
+**Consequences:** Uninstalling deletes the data, so the app warns and a paired
+replica or a ZIP is the copy mechanism. Storage is one coherent source of
+truth.
 
 ## D-003 — One revocable token per backup device
 
-**Status:** Accepted (v1.2).
-**Context:** A single global pairing token (with 30-day expiry) could not be
-revoked for one phone, and notifications could not use a per-peer secret.
+**Context:** A single shared pairing token could not be revoked for one phone,
+and push notifications could not use a per-device secret.
+
 **Decision:** `POST /admin/backup/pairing` creates a new `backup_peers` row
-with its own random token. Token = credential until that row is deleted.
-`DELETE /admin/backup/peers/{id}` is the revoke action. Hash for validation;
-raw token device-local for outgoing notifications. No expiry.
-**Consequence:** Lost phones can be cut off immediately without breaking other
-replicas. Legacy shared-token pairs keep working after migration but need a
-re-pair to gain individual revocation. Backup lists and QR/token must be
-treated as secrets.
+with its own random token. The token is the credential until that row is
+deleted; `DELETE /admin/backup/peers/{id}` revokes it. Validation uses a hash;
+the raw token stays on the primary, which needs it to notify that replica.
+There is no expiry.
 
-## D-004 — Git LFS basic transfer, HTTP(S) only
+**Consequences:** A lost phone can be cut off without touching other replicas.
+Pairing codes, URLs and tokens must be treated as secrets.
 
-**Status:** Accepted.
-**Context:** Personal projects contain large media; Git LFS is the standard
-client protocol.
+## D-004 — Git LFS basic transfer over HTTP(S)
+
+**Context:** Personal projects hold large media, and Git LFS is the standard
+client protocol for them.
+
 **Decision:** Implement Git LFS 2.x basic transfer (`batch`, `upload`,
 `download`) in the embedded server and in backup sync. Store objects by
-SHA-256 under `files/lfs/<repoId>/<oid>`; 100 MiB per-object cap; no locks;
-HTTPS and HTTP both supported; successful upload is idempotent.
-**Consequence:** LFS over SSH remotes is not implemented (ordinary git over SSH
-still is). Large assets beyond the limit go to Releases. Snapshot includes
-LFS metadata; a missing object fails the replica sync.
+SHA-256 under `files/lfs/<repoId>/<oid>`, with a 100 MiB cap per object and no
+locks, over HTTP and HTTPS. A repeated upload of the same object succeeds
+without writing anything.
 
-## D-005 — Manual promotion, primary wins
+**Consequences:** LFS over SSH remotes is not implemented; ordinary git over
+SSH still is. Larger artifacts go to Releases. Snapshots include LFS metadata,
+and a missing object fails the replica sync rather than leaving a pointer
+without its bytes.
 
-**Status:** Accepted (kept from v1).
-**Context:** Automatic failover requires quorum/lease logic and invites
-split-brain on a phone network.
-**Decision:** Replicas are read-only; promotion is a manual confirmation on the
-replica, which also asks the old primary to demote. Snapshot import replaces
+## D-005 — Manual promotion; the primary wins
+
+**Context:** Automatic failover needs a quorum or lease, and on a phone network
+that invites a split-brain.
+
+**Decision:** Replicas are read-only. Promotion is a manual confirmation on the
+replica, which also asks the old primary to demote. A snapshot import replaces
 rows and never merges conflicts.
-**Consequence:** No automatic failover. Two primaries must be avoided
-operationally; the docs give a failover playbook.
+
+**Consequences:** No automatic failover. Two primaries must be avoided
+operationally; the backup guide has a failover playbook.
 
 ## D-006 — Always-on uses specialUse and opt-in boot resume
 
-**Status:** Accepted (v1.2).
 **Context:** Android 15 limits `dataSync` foreground services to about six
 hours; an old phone needs to run for days.
+
 **Decision:** Declare `specialUse` with the policy property, add
 `FOREGROUND_SERVICE_SPECIAL_USE` and a BootReceiver for BOOT_COMPLETED and
 MY_PACKAGE_REPLACED, gated by `server.auto_start`.
-**Consequence:** No 6-hour cap. Users still should charge the phone and exempt
-the app from battery optimisation. Setting is off by default.
-**Verified:** emulator reboot restarted the service and `/health` returned 200.
 
-## D-007 — "Watch" is Follow, with a real filter
+**Consequences:** No six-hour cap. The phone still needs to charge and to be
+exempted from battery optimisation. The setting is off by default.
 
-**Status:** Accepted (v1.2).
-**Context:** The old Watch description admitted it did not filter Activity and
-duplicated Star; the owner asked to keep and fix rather than remove.
-**Decision:** UI name is **Follow**; `/watch` endpoints stay for API
-compatibility; `GET /activity?scope=following` actually filters.
-**Consequence:** Star remains a bookmark counter; Follow drives activity.
-Activity has All/Following.
+## D-007 — Watch is Follow, with a real filter
 
-## D-008 — Web server settings are read-only
+**Context:** A watch that did not filter anything duplicated Star without
+adding value.
 
-**Status:** Accepted (v1.2, owner-approved removal of the form).
-**Context:** Changing ports/HTTPS requires a phone-side server restart and is
-device-local configuration.
-**Decision:** Display server facts on the web admin page; edits happen in the
-phone Settings tab. The PATCH endpoint stays for automation/validation.
-**Consequence:** One authoritative place for network settings, no misleading
-"Save" that does nothing.
+**Decision:** The UI name is **Follow**; the `/watch` endpoints keep their
+name; `GET /activity?scope=following` returns only events from repositories
+the user follows.
+
+**Consequences:** Star is a bookmark counter; Follow drives the activity feed,
+which has All and Following views.
+
+## D-008 — Network settings live on the phone
+
+**Context:** Changing ports or HTTPS needs a phone-side server restart and is
+device-local configuration. A web form that cannot apply its own save is
+misleading.
+
+**Decision:** The web admin page displays server facts; edits happen in the
+phone's Settings tab. The PATCH endpoint stays for automation and validation.
+
+**Consequences:** One authoritative place for network settings.
 
 ## D-009 — Auth and permission model
 
-**Status:** Accepted (existing).
-**Context:** Invite-only personal host, simple roles.
-**Decision:** PBKDF2 passwords; HTTP Basic password/PAT; session cookie for
-web; invite-only registration; repo permission = admin > owner > org owner >
-team > collaborator; PATs are unscoped; backup token is read-only git/LFS/
-snapshot only.
-**Consequence:** No public signup, no email reset, no fine-grained tokens.
-See [Security model](security.md).
+**Context:** An invite-only personal host needs simple, predictable roles.
+
+**Decision:** PBKDF2 passwords; HTTP Basic with password or PAT; a session
+cookie for the web; invite-only registration; repository permission = admin >
+owner > org owner > team > collaborator; PATs are unscoped; a backup token is
+read-only (git fetch, LFS and snapshot).
+
+**Consequences:** No public sign-up, no e-mail reset, no fine-grained tokens.
+See the [Security model](security.md).
 
 ## D-010 — Two visual languages for two contexts
 
-**Status:** Accepted (v1.2).
-**Context:** Desktop web and a phone console have different jobs and bodies.
-**Decision:** Web is dark glassmorphism (aurora, translucent glass, gradient
-accents, deep app shell). Phone is Swiss Minimalism (off-white paper, black
-ink, strict type, hairline rules, square corners, rare red accent).
-**Consequence:** Shared information hierarchy but distinct components. User
-text stays English. No generic Material purple; reduced-motion and focus
+**Context:** A desktop web workspace and a phone console have different jobs
+and are read at different distances.
+
+**Decision:** The web app is dark glassmorphism (aurora, translucent glass,
+gradient accents, a deep app shell). The phone app is Swiss Minimalism
+(off-white paper, black ink, strict type, hairline rules, square corners, a
+rare red accent).
+
+**Consequences:** A shared information hierarchy with distinct components. All
+user text is English. No generic Material purple; reduced-motion and focus
 states are required.
 
-## D-011 — Docs are task-first with a separate reference layer
+## D-011 — Documentation describes the current version
 
-**Status:** Accepted (this restructure).
-**Context:** Release-era docs were a handful of long root files that mixed
-tutorials, reference and history; newcomers had no path.
-**Decision:** README is a front door; `docs/` is a hub with task guides
-(getting started, phone, web, git, backup, operations, troubleshooting) and a
-reference layer (architecture, API, security, testing, development, decisions,
-roadmap). Decisions/history are recorded rather than silently changed.
-**Consequence:** Cross-link, don't duplicate; update docs with code changes.
+**Context:** Guides that also narrate older versions make a reader check
+whether each sentence still applies, and release notes age badly inside a
+repository.
+
+**Decision:** Every page describes the software as it is and is updated in
+place with the code. The repository has no change log or roadmap: history
+lives in git, and notes and plans stay on the maintainer's machine. Pages are
+task-first, with a reference layer (architecture, API, security, testing,
+development, decisions), and are written in English.
+
+**Consequences:** A change that alters behaviour updates the matching page in
+the same commit. `scripts/check_docs.py` checks the tracked files only, so a
+link to a local-only page fails.
+
+## Deliberate non-goals
+
+PocketGit is for one developer on a LAN or a private VPN. These are
+deliberate, not forgotten:
+
+- Public-internet hardening: rate limiting, a public certificate authority, a
+  web application firewall.
+- Automatic failover or consensus. Promotion is manual; the primary wins.
+- E-mail delivery, password reset by e-mail, OAuth/SSO, MFA.
+- A CI runner, package registry or wiki.
+- Git LFS file locking, and LFS over SSH.
+- Repository rename, which would break clone URLs and backup paths.
+- Fine-grained PAT scopes.
 
 ---
 
