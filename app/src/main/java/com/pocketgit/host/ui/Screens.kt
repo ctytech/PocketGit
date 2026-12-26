@@ -403,7 +403,7 @@ fun BackupScreen(viewModel: MainViewModel, nav: NavHostController) {
             if (pairing != null) {
                 Spacer(Modifier.height(14.dp))
                 val p = pairing!!
-                val payload = pairingPayload(p.url, p.token)
+                val payload = pairingPayload(p.url, p.token, p.cert)
                 val bitmap = remember(payload) { QrCode.encode(payload) }
                 Column(
                     Modifier.fillMaxWidth().background(Color.White).border(1.dp, Ink).padding(18.dp),
@@ -683,7 +683,8 @@ fun LogsScreen(viewModel: MainViewModel, nav: NavHostController) {
             ThinRule()
         }
         if (logs.isEmpty()) item { Text("Nothing logged yet.", color = MutedInk) }
-        items(logs, key = { it.time.toString() + "|" + it.message }) { entry -> LogRow(entry) }
+        // Keyed by id: two entries with the same text in the same millisecond used to share a key.
+        items(logs, key = { it.id }) { entry -> LogRow(entry) }
         item { Spacer(Modifier.height(24.dp)) }
     }
 }
@@ -716,6 +717,8 @@ fun LicensesScreen(nav: NavHostController) {
         if (loaded == null) failed = true else text = loaded
     }
 
+    // Split once per loaded text, not on every recomposition of the list.
+    val paragraphs = text?.let { remember(it) { licenseParagraphs(it) } }
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 24.dp)) {
         item {
             Spacer(Modifier.height(8.dp))
@@ -726,8 +729,8 @@ fun LicensesScreen(nav: NavHostController) {
         }
         when {
             failed -> item { Notice("The license notices are missing from this build. See THIRD_PARTY_NOTICES.md in the PocketGit repository.", danger = true) }
-            text == null -> item { Text("Loading notices…", color = MutedInk) }
-            else -> items(licenseParagraphs(text!!)) { paragraph ->
+            paragraphs == null -> item { Text("Loading notices…", color = MutedInk) }
+            else -> items(paragraphs) { paragraph ->
                 SelectionContainer { Text(paragraph, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace) }
                 Spacer(Modifier.height(12.dp))
             }

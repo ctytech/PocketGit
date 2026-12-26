@@ -18,24 +18,28 @@ class AppContainer(val context: Context) {
     val storage: StorageManager = StorageManager(context)
     val lfs: LfsStore = LfsStore(storage.lfsRoot, db.lfsObjects())
     val auth: AuthService = AuthService(
-        db.users(), db.invites(), db.sessions(), db.tokens(), db.sshKeys(), db.repos(), db.collaborators(),
+        db.users(), db.invites(), db.sessions(), db.tokens(), db.sshKeys(), db.collaborators(),
         db.orgMembers(), db.teamMembers(), db.teamRepos(),
     )
     val webhooks: WebhookService = WebhookService(db.webhooks())
     val sync: SyncEngine = SyncEngine(db, git, storage.assetsRoot, storage.lfsRoot)
     val logBuffer: LogBuffer = LogBuffer()
 
-    val services: ServerServices = ServerServices(context, db, git, auth, storage, lfs, sync, webhooks, logBuffer)
-    private val pushHandler = PushHandler(services)
+    private val certFile = File(context.filesDir, "server.p12")
+    private val certPassword = "pocketgit".toCharArray()
+
+    val services: ServerServices = ServerServices(context, db, git, auth, storage, lfs, sync, webhooks, logBuffer).apply {
+        certificateFingerprint = {
+            // Only HTTPS pairs a certificate with the pairing code.
+            if (db.settings().httpsEnabled()) CertGenerator.fingerprint(certFile, certPassword) else null
+        }
+    }
 
     val sshServer: PocketGitSshServer = PocketGitSshServer(
         git = git,
         hostKeyFile = File(context.filesDir, "ssh/host_key"),
         portProvider = { db.settings().sshPort() },
-        authenticatePassword = { username, password ->
-            val user = db.users().byUsername(username)
-            user != null && user.enabled && auth.verifyPassword(user, password)
-        },
+        authenticatePassword = { username, password -> auth.authenticate(username, password) != null },
         authenticatePublicKey = { username, key ->
             val user = db.users().byUsername(username) ?: return@PocketGitSshServer false
             if (!user.enabled) return@PocketGitSshServer false
@@ -52,30 +56,26 @@ class AppContainer(val context: Context) {
             val found = services.findRepo(owner, repo)
             if (user == null || found == null) null
             else {
-                val (repoEntity, _) = found
+                val (repoEntity, ownerName) = found
                 SshRepoAccess(
+                    userId = user.id,
                     repoId = repoEntity.id,
+                    owner = ownerName,
+                    repo = repoEntity.name,
                     canView = auth.canView(user, repoEntity),
                     canWrite = services.serverRole() == ServerRole.PRIMARY && auth.canWrite(user, repoEntity),
                 )
             }
         },
-        onPush = { repoId, summary ->
-            // SSH pack handlers know owner/repo via the access check above; the
-            // summary is logged and the repo mirrored by repo id lookup.
-            val repo = db.repos().byId(repoId)
-            if (repo != null) {
-                val ownerName = services.ownerNameFor(repo) ?: return@PocketGitSshServer
-                pushHandler.handle(repoId, ownerName, repo.name, summary)
-            }
-        },
+        onPush = { actorId, repoId, owner, repo, summary -> services.pushHandler.handle(actorId, repoId, owner, repo, summary) },
     )
 
     val server: PocketGitServer = PocketGitServer(
         context = context,
         services = services,
         sshServer = sshServer,
-        certFile = File(context.filesDir, "server.p12"),
+        certFile = certFile,
+        certPassword = certPassword,
     )
 }
 

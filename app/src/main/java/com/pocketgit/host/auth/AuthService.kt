@@ -2,6 +2,9 @@ package com.pocketgit.host.auth
 
 import com.pocketgit.host.data.*
 import com.pocketgit.host.util.Security
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.Locale
 
 /**
  * Accounts, sessions, PATs, invite codes, SSH keys, and repo permissions.
@@ -13,7 +16,6 @@ class AuthService(
     private val sessions: SessionDao,
     private val tokens: TokenDao,
     private val sshKeys: SshKeyDao,
-    private val repos: RepoDao,
     private val collaborators: CollaboratorDao,
     private val orgMembers: OrgMemberDao,
     private val teamMembers: TeamMemberDao,
@@ -23,35 +25,44 @@ class AuthService(
         const val SESSION_TTL_MS = 30L * 24 * 60 * 60 * 1000 // 30 days
         const val INVITE_TTL_MS = 7L * 24 * 60 * 60 * 1000 // 7 days
         const val SESSION_COOKIE = "pocketgit_session"
+        private val USERNAME = Regex("^[A-Za-z0-9._-]{1,32}$")
+
+        // A PAT's lastUsedAt is written at most this often; git makes several requests per push.
+        private const val LAST_USED_WRITE_INTERVAL_MS = 60_000L
     }
+
+    // Registration is check-then-insert. One registration at a time keeps
+    // an invite code single-use and a username unique when requests race.
+    private val registration = Mutex()
 
     suspend fun hasAnyUser(): Boolean = users.count() > 0
 
-    suspend fun createAdmin(username: String, password: String): UserEntity {
-        require(username.matches(Regex("^[A-Za-z0-9._-]{1,32}$"))) { "Username must be 1-32 letters, digits, '.', '_' or '-'" }
+    suspend fun createAdmin(username: String, password: String): UserEntity = registration.withLock {
+        require(username.matches(USERNAME)) { "Username must be 1-32 letters, digits, '.', '_' or '-'" }
         require(password.length >= 8) { "Password must be at least 8 characters" }
         check(!hasAnyUser()) { "An admin account already exists" }
-        return createUser(username, password, UserRole.ADMIN)
+        createUser(username, password, UserRole.ADMIN)
     }
 
-    suspend fun registerWithInvite(code: String, username: String, password: String): UserEntity {
-        require(username.matches(Regex("^[A-Za-z0-9._-]{1,32}$"))) { "Username must be 1-32 letters, digits, '.', '_' or '-'" }
+    suspend fun registerWithInvite(code: String, username: String, password: String): UserEntity = registration.withLock {
+        require(username.matches(USERNAME)) { "Username must be 1-32 letters, digits, '.', '_' or '-'" }
         require(password.length >= 8) { "Password must be at least 8 characters" }
-        val invite = invites.byHash(Security.hashSecret(code.trim()))
+        // Codes are generated in upper case; accept what people type.
+        val invite = invites.byHash(Security.hashSecret(code.trim().uppercase(Locale.ROOT)))
             ?: throw IllegalArgumentException("Invalid invite code")
         if (invite.usedBy != null) throw IllegalArgumentException("Invite code already used")
         if (invite.expiresAt < System.currentTimeMillis()) throw IllegalArgumentException("Invite code expired")
         check(users.byUsername(username) == null) { "Username already taken" }
         val user = createUser(username, password, UserRole.USER)
         invites.update(invite.copy(usedBy = user.id))
-        return user
+        user
     }
 
     private suspend fun createUser(username: String, password: String, role: UserRole): UserEntity {
         val salt = Security.randomSalt()
         val user = UserEntity(
             username = username,
-            passwordHash = Security.hex(salt.let { Security.hashPassword(password, it) }),
+            passwordHash = Security.hex(Security.hashPassword(password, salt)),
             passwordSalt = Security.hex(salt),
             role = role,
         )
@@ -60,8 +71,8 @@ class AuthService(
     }
 
     suspend fun verifyPassword(user: UserEntity, password: String): Boolean {
-        val salt = user.passwordSalt.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
-        val expected = user.passwordHash.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        val salt = Security.hexToBytes(user.passwordSalt)?.takeIf { it.isNotEmpty() } ?: return false
+        val expected = Security.hexToBytes(user.passwordHash)?.takeIf { it.isNotEmpty() } ?: return false
         return Security.verifyPassword(password, salt, expected)
     }
 
@@ -84,6 +95,9 @@ class AuthService(
         return token
     }
 
+    /** Drops expired sessions (each login adds one, so they would otherwise pile up). */
+    suspend fun pruneSessions() = sessions.prune(System.currentTimeMillis())
+
     suspend fun userForSessionToken(token: String?): UserEntity? {
         if (token.isNullOrBlank()) return null
         val session = sessions.byHash(Security.hashSecret(token)) ?: return null
@@ -99,22 +113,25 @@ class AuthService(
     }
 
     /** Auth for git HTTP: Basic password, Basic PAT-as-password, or Bearer PAT. */
-    suspend fun authenticateGit(auth: Security.AuthHeader?): UserEntity? {
-        return when (auth) {
-            is Security.AuthHeader.Basic -> {
-                val byPassword = authenticate(auth.username, auth.secret)
-                if (byPassword != null) return byPassword
-                val pat = tokens.byHash(Security.hashSecret(auth.secret)) ?: return null
-                if (!pat.prefix.startsWith(Security.PAT_PREFIX)) return null
-                users.byId(pat.userId)?.takeIf { it.enabled }?.also { tokens.update(pat.copy(lastUsedAt = System.currentTimeMillis())) }
-            }
-            is Security.AuthHeader.Bearer -> {
-                val pat = tokens.byHash(Security.hashSecret(auth.token)) ?: return null
-                if (!pat.prefix.startsWith(Security.PAT_PREFIX)) return null
-                users.byId(pat.userId)?.takeIf { it.enabled }?.also { tokens.update(pat.copy(lastUsedAt = System.currentTimeMillis())) }
-            }
-            null -> null
+    suspend fun authenticateGit(auth: Security.AuthHeader?): UserEntity? = when (auth) {
+        // Tokens first: they are one hash lookup, while a password check
+        // costs a PBKDF2 run. Git clients that use a PAT skip it entirely.
+        is Security.AuthHeader.Basic -> userForToken(auth.secret) ?: authenticate(auth.username, auth.secret)
+        is Security.AuthHeader.Bearer -> userForToken(auth.token)
+        null -> null
+    }
+
+    private suspend fun userForToken(secret: String): UserEntity? {
+        if (secret.isEmpty()) return null
+        val pat = tokens.byHash(Security.hashSecret(secret)) ?: return null
+        if (!pat.prefix.startsWith(Security.PAT_PREFIX)) return null
+        val user = users.byId(pat.userId)?.takeIf { it.enabled } ?: return null
+        val now = System.currentTimeMillis()
+        val lastUsed = pat.lastUsedAt
+        if (lastUsed == null || now - lastUsed >= LAST_USED_WRITE_INTERVAL_MS) {
+            tokens.update(pat.copy(lastUsedAt = now))
         }
+        return user
     }
 
     suspend fun createPersonalAccessToken(userId: Long, name: String): Pair<Long, String> {
@@ -167,14 +184,38 @@ class AuthService(
     /** The caller's org role, or null if not a member. */
     suspend fun orgRole(orgId: Long, userId: Long): OrgRole? = orgMembers.find(orgId, userId)?.role
 
-    /** Highest access granted to the user via teams linked to this repo, or null. */
-    suspend fun teamAccessFor(userId: Long, repoId: Long): CollaboratorRole? {
-        val teamIds = teamMembers.byUser(userId).mapTo(HashSet()) { it.teamId }
-        if (teamIds.isEmpty()) return null
-        val best = teamRepos.byRepo(repoId)
-            .filter { it.teamId in teamIds }
-            .maxByOrNull { CollaboratorRole.valueOf(it.access.name).ordinal }
-        return best?.access
+    /**
+     * This user's access to every repository, read with three queries. Use
+     * it when a request checks more than one repo (lists, search, activity).
+     */
+    inner class AccessIndex internal constructor(
+        private val admin: Boolean,
+        private val userId: Long,
+        private val direct: Map<Long, CollaboratorRole>,
+        private val team: Map<Long, CollaboratorRole>,
+        private val ownedOrgs: Set<Long>,
+    ) {
+        fun access(repo: RepoEntity): CollaboratorRole? =
+            effectiveAccess(admin, repo, userId, direct[repo.id], team[repo.id], repo.ownerOrgId in ownedOrgs)
+
+        fun canView(repo: RepoEntity): Boolean =
+            repo.visibility == Visibility.PUBLIC || access(repo) != null
+    }
+
+    suspend fun accessIndex(user: UserEntity?): AccessIndex {
+        if (user == null) return AccessIndex(false, -1L, emptyMap(), emptyMap(), emptySet())
+        if (user.role == UserRole.ADMIN) return AccessIndex(true, user.id, emptyMap(), emptyMap(), emptySet())
+        val teamIds = teamMembers.byUser(user.id).mapTo(HashSet()) { it.teamId }
+        val team = if (teamIds.isEmpty()) emptyMap() else teamIds.flatMap { teamRepos.byTeam(it) }
+            .groupBy({ it.repoId }) { it.access }
+            .mapValues { (_, roles) -> roles.maxBy { it.ordinal } }
+        return AccessIndex(
+            admin = false,
+            userId = user.id,
+            direct = collaborators.byUser(user.id).associate { it.repoId to it.role },
+            team = team,
+            ownedOrgs = orgMembers.byUser(user.id).filter { it.role == OrgRole.OWNER }.mapTo(HashSet()) { it.orgId },
+        )
     }
 
     /**
@@ -185,25 +226,23 @@ class AuthService(
      */
     suspend fun repoAccess(user: UserEntity?, repo: RepoEntity): CollaboratorRole? {
         if (user == null) return null
-        if (user.role == UserRole.ADMIN) return CollaboratorRole.ADMIN
-        val direct = collaborators.find(repo.id, user.id)?.role
-        val orgId = repo.ownerOrgId
-        if (orgId != null) {
-            if (orgRole(orgId, user.id) == OrgRole.OWNER) return CollaboratorRole.ADMIN
-            val team = teamAccessFor(user.id, repo.id)
-            return maxRole(direct, team)
-        }
-        if (user.id == repo.ownerId) return CollaboratorRole.ADMIN
+        return accessIndex(user).access(repo)
+    }
+
+    private fun effectiveAccess(
+        admin: Boolean, repo: RepoEntity, userId: Long,
+        direct: CollaboratorRole?, team: CollaboratorRole?, ownsOrg: Boolean,
+    ): CollaboratorRole? {
+        if (admin) return CollaboratorRole.ADMIN
+        if (repo.ownerOrgId != null) return if (ownsOrg) CollaboratorRole.ADMIN else maxRole(direct, team)
+        if (repo.ownerId == userId) return CollaboratorRole.ADMIN
         return direct
     }
 
     private fun maxRole(a: CollaboratorRole?, b: CollaboratorRole?): CollaboratorRole? =
         listOfNotNull(a, b).maxByOrNull { it.ordinal }
 
-    suspend fun canView(user: UserEntity?, repo: RepoEntity): Boolean {
-        if (repo.visibility == Visibility.PUBLIC) return true
-        return repoAccess(user, repo) != null
-    }
+    suspend fun canView(user: UserEntity?, repo: RepoEntity): Boolean = accessIndex(user).canView(repo)
 
     suspend fun canWrite(user: UserEntity?, repo: RepoEntity): Boolean {
         val access = repoAccess(user, repo) ?: return false

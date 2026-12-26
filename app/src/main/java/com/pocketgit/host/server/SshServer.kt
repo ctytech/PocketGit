@@ -10,15 +10,29 @@ import org.apache.sshd.server.channel.ChannelSession
 import org.apache.sshd.server.command.Command
 import org.apache.sshd.server.command.CommandFactory
 import org.apache.sshd.server.keyprovider.SimpleGeneratorHostKeyProvider
+import org.eclipse.jgit.transport.PostReceiveHook
 import org.eclipse.jgit.transport.ReceiveCommand
 import org.eclipse.jgit.transport.ReceivePack
 import org.eclipse.jgit.transport.UploadPack
 import java.io.ByteArrayOutputStream
+import kotlin.coroutines.cancellation.CancellationException
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
 
-data class SshRepoAccess(val repoId: Long, val canView: Boolean, val canWrite: Boolean)
+/**
+ * What one SSH session may do with one repository. [owner] and [repo] are
+ * the canonical names the repository is stored under; the command line may
+ * spell them in any case.
+ */
+data class SshRepoAccess(
+    val userId: Long,
+    val repoId: Long,
+    val owner: String,
+    val repo: String,
+    val canView: Boolean,
+    val canWrite: Boolean,
+)
 
 /**
  * Apache MINA sshd exposing only git-upload-pack / git-receive-pack.
@@ -34,7 +48,7 @@ class PocketGitSshServer(
     private val authenticatePassword: suspend (username: String, password: String) -> Boolean,
     private val authenticatePublicKey: suspend (username: String, key: java.security.PublicKey) -> Boolean,
     private val resolveAccess: suspend (username: String, owner: String, repo: String) -> SshRepoAccess?,
-    private val onPush: suspend (repoId: Long, summary: String) -> Unit,
+    private val onPush: suspend (actorId: Long, repoId: Long, owner: String, repo: String, summary: String) -> Unit,
 ) {
     @Volatile private var server: SshServer? = null
 
@@ -132,6 +146,9 @@ class PocketGitSshServer(
             Thread({
                 try {
                     run(session)
+                    finish(0)
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     runCatching { error?.write(("PocketGit SSH error: " + e.message + "\n").toByteArray()) }
                     finish(1)
@@ -139,57 +156,77 @@ class PocketGitSshServer(
             }, "PocketGit-GitCommand").start()
         }
 
+        /** Writes [message] to the client's stderr; the channel may be gone already. */
+        private fun complain(message: String) {
+            runCatching {
+                error?.write((message + "\n").toByteArray())
+                error?.flush()
+            }
+        }
+
         private fun run(session: ChannelSession) {
             val match = GIT_COMMAND.matchEntire(commandLine.trim())
             if (match == null) {
-                error?.write("PocketGit SSH: only git-upload-pack and git-receive-pack are allowed\n".toByteArray())
+                complain("PocketGit SSH: only git-upload-pack and git-receive-pack are allowed")
                 finish(1)
                 return
             }
             val operation = match.groupValues[1]
             val path = match.groupValues[2].trimStart('/')
             val parts = path.removeSuffix(".git").split('/')
-            if (parts.size != 2) {
-                error?.write("Invalid repository path: $path\n".toByteArray())
+            if (parts.size != 2 || parts.any { it.isEmpty() || it == "." || it == ".." }) {
+                complain("Invalid repository path: $path")
                 finish(1)
                 return
             }
             val (owner, repo) = parts
-            val username = session.session.username
-            val access = runBlocking { resolveAccess(username, owner, repo) }
+            val access = runBlocking { resolveAccess(session.session.username, owner, repo) }
             if (access == null) {
-                error?.write("Repository not found\n".toByteArray())
+                complain("Repository not found")
                 finish(1)
                 return
             }
             if (operation == "git-upload-pack" && !access.canView) {
-                error?.write("Permission denied\n".toByteArray())
+                complain("Permission denied")
                 finish(1)
                 return
             }
             if (operation == "git-receive-pack" && !access.canWrite) {
-                error?.write("Permission denied: write access required\n".toByteArray())
+                complain("Permission denied: write access required")
                 finish(1)
                 return
             }
-            git.open(owner, repo).use { repository ->
-                when (operation) {
-                    "git-upload-pack" -> UploadPack(repository).upload(input, output, ByteArrayOutputStream())
-                    else -> {
-                        val pack = ReceivePack(repository)
-                        pack.postReceiveHook = object : org.eclipse.jgit.transport.PostReceiveHook {
-                            override fun onPostReceive(rp: ReceivePack, commands: Collection<ReceiveCommand>) {
-                                val summary = commands.joinToString(", ") {
-                                    "${it.refName}: ${it.oldId?.name() ?: "0000"}..${it.newId?.name() ?: "0000"}"
-                                }
-                                runBlocking { onPush(access.repoId, summary) }
+            val out = output
+            if (out == null) {
+                finish(1)
+                return
+            }
+            val landed = ArrayList<ReceiveCommand>()
+            try {
+                git.open(access.owner, access.repo).use { repository ->
+                    when (operation) {
+                        "git-upload-pack" -> UploadPack(repository).upload(input, out, ByteArrayOutputStream())
+                        else -> {
+                            val pack = ReceivePack(repository).apply {
+                                // A deleted default branch would leave HEAD dangling and the repo un-clonable.
+                                preReceiveHook = git.protectDefaultBranch(repository)
+                                postReceiveHook = PostReceiveHook { _, commands -> landed.addAll(commands) }
                             }
+                            pack.receive(input, out, ByteArrayOutputStream())
                         }
-                        pack.receive(input, output, ByteArrayOutputStream())
                     }
                 }
+            } finally {
+                // sshd closes the streams right after the exit callback, so
+                // anything JGit buffered has to be pushed out now.
+                runCatching { out.flush() }
             }
-            finish(0)
+            if (landed.isNotEmpty()) {
+                val summary = landed.joinToString(", ") {
+                    "${it.refName}: ${it.oldId?.name() ?: "0000"}..${it.newId?.name() ?: "0000"}"
+                }
+                runBlocking { onPush(access.userId, access.repoId, access.owner, access.repo, summary) }
+            }
         }
 
         override fun destroy(session: ChannelSession) {

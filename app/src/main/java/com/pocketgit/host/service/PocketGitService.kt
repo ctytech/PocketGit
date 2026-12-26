@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.app.PendingIntent
 import android.os.Build
 import android.util.Log
 import android.os.IBinder
@@ -17,6 +18,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * Foreground service owning the embedded Ktor + sshd server.
@@ -37,6 +39,14 @@ class PocketGitService : Service() {
             .setContentTitle("PocketGit server")
             .setContentText("Server is running")
             .setOngoing(true)
+            // Tapping the notification opens the console.
+            .setContentIntent(
+                PendingIntent.getActivity(
+                    this, 0,
+                    Intent(this, com.pocketgit.host.MainActivity::class.java),
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                )
+            )
             .build()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(1001, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
@@ -49,12 +59,20 @@ class PocketGitService : Service() {
         Log.i("PocketGit", "PocketGitService.onStartCommand")
         val container = (application as PocketGitApp).container
         scope.launch {
-            try {
+            // start() logs why it failed; the console shows it.
+            val up = try {
                 container.server.start()
-                Log.i("PocketGit", "PocketGitServer.start() returned")
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.e("PocketGit", "PocketGitServer.start() failed", e)
                 container.logBuffer.log("ERROR", "Server start failed: ${e.message ?: e.javaClass.simpleName}")
+                false
+            }
+            if (!up) {
+                // A foreground service with nothing to serve would only claim
+                // "Server is running" in its notification.
+                stopSelf()
             }
         }
         return START_STICKY

@@ -27,7 +27,11 @@ import kotlinx.serialization.Serializable
     val sha: String, val shortSha: String, val message: String, val shortMessage: String,
     val authorName: String, val authorEmail: String, val authorTime: Long, val parentShas: List<String>,
 )
-@Serializable data class DiffFileDto(val path: String, val oldPath: String?, val newPath: String?, val changeType: String, val patch: String)
+/** [truncated]: the patch was cut at the server's size limit, so the UI says so instead of showing a partial diff silently. */
+@Serializable data class DiffFileDto(
+    val path: String, val oldPath: String?, val newPath: String?, val changeType: String, val patch: String,
+    val truncated: Boolean = false,
+)
 @Serializable data class DiffRequest(val from: String, val to: String)
 @Serializable data class BranchDto(val name: String, val sha: String)
 @Serializable data class TagDto(val name: String, val sha: String)
@@ -105,9 +109,11 @@ import kotlinx.serialization.Serializable
     val httpPort: Int? = null, val httpsEnabled: Boolean? = null,
     val sshPort: Int? = null, val syncIntervalMinutes: Int? = null,
 )
-@Serializable data class PairingDto(val url: String, val token: String)
+/** [cert] is the SHA-256 of the primary's HTTPS certificate, which replicas pin; null over HTTP. */
+@Serializable data class PairingDto(val url: String, val token: String, val cert: String? = null)
 @Serializable data class PeerDto(val id: Long, val label: String, val url: String, val pairedAt: Long, val lastSyncAt: Long? = null, val lastSyncOk: Boolean? = null)
-@Serializable data class LogEntryDto(val time: Long, val level: String, val message: String)
+/** [id] rises with every entry, so a list of them has stable unique keys. */
+@Serializable data class LogEntryDto(val time: Long, val level: String, val message: String, val id: Long = 0)
 
 @Serializable data class OrgDto(
     val id: Long, val name: String, val description: String, val createdAt: Long,

@@ -55,7 +55,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun QrScanScreen(onScanned: (url: String, token: String) -> Unit, onCancel: () -> Unit) {
+fun QrScanScreen(onScanned: (url: String, token: String, cert: String?) -> Unit, onCancel: () -> Unit) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var hasPermission by remember {
@@ -117,10 +117,10 @@ fun QrScanScreen(onScanned: (url: String, token: String) -> Unit, onCancel: () -
                                 // actually a valid pairing payload. Setting
                                 // the flag for an unrelated QR used to make
                                 // the scanner ignore every later code.
-                                parsePairing(decoded)?.let { (url, token) ->
+                                parsePairingDetails(decoded)?.let { details ->
                                     if (scanned.compareAndSet(false, true)) {
                                         // Analyzer thread -> post navigation to main.
-                                        Handler(Looper.getMainLooper()).post { onScanned(url, token) }
+                                        Handler(Looper.getMainLooper()).post { onScanned(details.url, details.token, details.cert) }
                                     }
                                 }
                             }
@@ -153,20 +153,40 @@ fun QrScanScreen(onScanned: (url: String, token: String) -> Unit, onCancel: () -
 }
 
 @Serializable
-data class PairingPayload(val type: String = "pocketgit-pair", val url: String, val token: String)
+data class PairingPayload(
+    val type: String = "pocketgit-pair",
+    val url: String,
+    val token: String,
+    // SHA-256 of the primary's HTTPS certificate; the replica pins it. Absent over HTTP.
+    val cert: String? = null,
+)
+
+/** What one pairing QR code says. */
+data class PairingDetails(val url: String, val token: String, val cert: String?)
+
+// Built once: a Json instance is expensive to create, and a scan calls this per frame group.
+private val PairingJson = Json { encodeDefaults = true }
+private val LenientJson = Json { ignoreUnknownKeys = true }
+private val SHA256_HEX = Regex("[0-9a-f]{64}")
 
 /** Builds the exact JSON payload encoded in the pairing QR code. */
-fun pairingPayload(url: String, token: String): String =
-    Json { encodeDefaults = true }.encodeToString(PairingPayload(url = url, token = token))
+fun pairingPayload(url: String, token: String, cert: String? = null): String =
+    PairingJson.encodeToString(PairingPayload(url = url, token = token, cert = cert))
 
-fun parsePairing(text: String): Pair<String, String>? = runCatching {
-    val json = Json { ignoreUnknownKeys = true }.parseToJsonElement(text.trim()).jsonObject
+fun parsePairing(text: String): Pair<String, String>? = parsePairingDetails(text)?.let { it.url to it.token }
+
+/** Reads a pairing QR code. The certificate fingerprint is optional: codes from HTTP primaries carry none. */
+fun parsePairingDetails(text: String): PairingDetails? = runCatching {
+    val json = LenientJson.parseToJsonElement(text.trim()).jsonObject
     val type = json["type"]?.jsonPrimitive?.contentOrNull
     val url = json["url"]?.jsonPrimitive?.contentOrNull?.trim()?.trimEnd('/')
     val token = json["token"]?.jsonPrimitive?.contentOrNull?.trim()
+    // Only a well-formed digest is pinned; anything else would lock the replica out.
+    val cert = json["cert"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase()
+        ?.takeIf { SHA256_HEX.matches(it) }
     if (type == "pocketgit-pair" && !url.isNullOrBlank() && !token.isNullOrBlank() &&
         (url.startsWith("http://") || url.startsWith("https://"))
-    ) url to token else null
+    ) PairingDetails(url, token, cert) else null
 }.getOrNull()
 
 /** Decode a QR code from a camera luminance source (pure ZXing, unit-testable). */

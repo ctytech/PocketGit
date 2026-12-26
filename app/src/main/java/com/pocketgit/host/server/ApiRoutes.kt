@@ -5,17 +5,16 @@ import com.pocketgit.host.auth.AuthService
 import com.pocketgit.host.backup.REPLICA_URL_HEADER
 import com.pocketgit.host.backup.REPLICA_NAME_HEADER
 import com.pocketgit.host.data.*
-import com.pocketgit.host.storage.StorageManager
 import com.pocketgit.host.util.Security
+import com.pocketgit.host.util.rootMessage
+import com.pocketgit.host.util.safeChild
 import io.ktor.http.*
 import io.ktor.server.application.*
 import io.ktor.server.request.*
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import java.io.File
+import kotlin.coroutines.cancellation.CancellationException
 
 suspend fun ApplicationCall.resolveUser(s: ServerServices): UserEntity? {
     val cookie = request.cookies[AuthService.SESSION_COOKIE]
@@ -80,11 +79,15 @@ fun Route.apiRoutes(s: ServerServices) {
                 val body = call.receive<LoginRequest>()
                 val user = s.auth.authenticate(body.username, body.password)
                     ?: return@post call.respond(HttpStatusCode.Unauthorized, ErrorDto("Invalid username or password"))
+                // Every login adds a session; drop the ones that ran out.
+                bestEffort { s.auth.pruneSessions() }
                 val token = s.auth.createSession(user.id)
+                // The session cookie only travels over TLS when the server has it.
+                val secure = s.db.settings().httpsEnabled()
                 call.response.cookies.append(
                     Cookie(
                         name = AuthService.SESSION_COOKIE, value = token, path = "/",
-                        maxAge = (AuthService.SESSION_TTL_MS / 1000).toInt(), httpOnly = true,
+                        maxAge = (AuthService.SESSION_TTL_MS / 1000).toInt(), httpOnly = true, secure = secure,
                         extensions = mapOf("SameSite" to "Lax"),
                     )
                 )
@@ -98,6 +101,7 @@ fun Route.apiRoutes(s: ServerServices) {
                 call.respond(HttpStatusCode.NoContent)
             }
             post("/register") {
+                call.requirePrimary(s) // a replica's users are the primary's to manage
                 try {
                     val body = call.receive<RegisterRequest>()
                     if (s.db.orgs().byName(body.username) != null) {
@@ -193,7 +197,7 @@ fun Route.apiRoutes(s: ServerServices) {
             get("/server") {
                 call.requireAdmin(s)
                 val settings = s.db.settings()
-                val usage = com.pocketgit.host.storage.measureStorage(s.storage, s.db)
+                val usage = s.storage.measure(s.db)
                 call.respond(
                     ServerStatusDto(
                         running = true,
@@ -229,6 +233,10 @@ fun Route.apiRoutes(s: ServerServices) {
                 if ((body.httpPort ?: settings.httpPort()) == (body.sshPort ?: settings.sshPort())) {
                     throw ApiException(HttpStatusCode.BadRequest, "HTTP and SSH ports must differ")
                 }
+                // Behind HTTPS the engine itself listens there, on loopback.
+                if (body.httpPort == LOOPBACK_PORT) {
+                    throw ApiException(HttpStatusCode.BadRequest, "HTTP port $LOOPBACK_PORT is reserved")
+                }
                 body.httpPort?.let { settings.put(SettingEntity(SettingsKeys.HTTP_PORT, it.toString())) }
                 body.httpsEnabled?.let { settings.put(SettingEntity(SettingsKeys.HTTPS_ENABLED, it.toString())) }
                 body.sshPort?.let { settings.put(SettingEntity(SettingsKeys.SSH_PORT, it.toString())) }
@@ -254,6 +262,7 @@ fun Route.apiRoutes(s: ServerServices) {
                     PairingDto(
                         url = "${if (s.db.settings().httpsEnabled()) "https" else "http"}://${localIpAddress()}:${s.db.settings().httpPort()}",
                         token = token,
+                        cert = s.certificateFingerprint(),
                     ),
                 )
             }
@@ -316,15 +325,21 @@ fun Route.apiRoutes(s: ServerServices) {
             if (!call.requireReplicaToken()) return@post call.respond(HttpStatusCode.Unauthorized, ErrorDto("Invalid backup token"))
             val url = s.db.settings().get(SettingsKeys.BACKUP_PRIMARY_URL) ?: return@post call.respond(HttpStatusCode.InternalServerError)
             val token = s.db.settings().get(SettingsKeys.BACKUP_PRIMARY_TOKEN) ?: return@post call.respond(HttpStatusCode.InternalServerError)
-            CoroutineScope(Dispatchers.IO).launch {
-                val result = runCatching { s.sync.pullFromPrimary(url, token) }
-                val ok = result.isSuccess
-                s.db.settings().put(SettingEntity(SettingsKeys.BACKUP_LAST_SYNC_AT, System.currentTimeMillis().toString()))
-                s.db.settings().put(SettingEntity(SettingsKeys.BACKUP_LAST_SYNC_OK, ok.toString()))
+            s.backgroundScope.launch {
+                // requestSync joins a running sync instead of queueing behind it.
+                val outcome = try {
+                    Result.success(s.sync.requestSync(url, token))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Result.failure(e)
+                }
+                val ok = outcome.isSuccess
+                bestEffort { s.db.settings().put(SettingEntity(SettingsKeys.BACKUP_LAST_SYNC_AT, System.currentTimeMillis().toString())) }
+                bestEffort { s.db.settings().put(SettingEntity(SettingsKeys.BACKUP_LAST_SYNC_OK, ok.toString())) }
                 s.logBuffer.log(
                     if (ok) "INFO" else "ERROR",
-                    if (ok) "Replica sync succeeded (${result.getOrNull() ?: 0} repos)"
-                    else "Replica sync failed: ${result.exceptionOrNull()?.message ?: "unknown error"}",
+                    if (ok) "Replica sync succeeded" else "Replica sync failed: ${outcome.exceptionOrNull()?.rootMessage ?: "unknown error"}",
                 )
             }
             call.respond(HttpStatusCode.Accepted)
@@ -338,8 +353,9 @@ fun Route.apiRoutes(s: ServerServices) {
             if (!call.requirePairingToken()) return@get call.respond(HttpStatusCode.Unauthorized, ErrorDto("Invalid backup token"))
             val asset = s.db.releases().assetById(call.parameters["id"]?.toLongOrNull() ?: return@get call.respond(HttpStatusCode.BadRequest))
                 ?: return@get call.respond(HttpStatusCode.NotFound)
-            val file = File(s.storage.assetsRoot, asset.storagePath)
-            if (!file.exists()) return@get call.respond(HttpStatusCode.NotFound)
+            // storagePath comes from a snapshot; it must stay inside the assets root.
+            val file = safeChild(s.storage.assetsRoot, asset.storagePath)?.takeIf { it.isFile }
+                ?: return@get call.respond(HttpStatusCode.NotFound)
             call.respondFile(file)
         }
         get("/lfs/{repoId}/{oid}") {
@@ -376,8 +392,10 @@ const val LICENSES_ASSET = "licenses.md"
 
 /** Plain-text third-party notices, public like the other static assets. */
 fun Route.licensesRoute(context: Context) {
+    // Part of the APK, so it never changes while the process runs.
+    val cache = AssetCache<String>(2 shl 20)
     get("/licenses.md") {
-        val bytes = runCatching { context.assets.open(LICENSES_ASSET).use { it.readBytes() } }.getOrNull()
+        val bytes = cache.get(LICENSES_ASSET) { runCatching { context.assets.open(LICENSES_ASSET).use { it.readBytes() } }.getOrNull() }
             ?: return@get call.respond(HttpStatusCode.NotFound, ErrorDto("Notices missing from this build"))
         call.response.header(HttpHeaders.CacheControl, "no-cache")
         call.respondBytes(bytes, ContentType.Text.Plain.withCharset(Charsets.UTF_8))
@@ -385,6 +403,12 @@ fun Route.licensesRoute(context: Context) {
 }
 
 fun Route.spaRoutes(context: Context) {
+    // The bundle is asked for on every page load; it is read from the APK once.
+    val cache = AssetCache<String>(8 shl 20)
+    fun open(path: String): ByteArray? = cache.get(path) {
+        runCatching { context.assets.open(path).use { it.readBytes() } }.getOrNull()
+    }
+
     get("/{...}") {
         // Use the raw request path, not the tailcard parameter: Ktor 3's
         // "{...}" selector does not reliably expose its value via
@@ -394,13 +418,12 @@ fun Route.spaRoutes(context: Context) {
         if (path.startsWith("api/") || path.startsWith("backup/") || path.contains(".git/") || path.endsWith(".git")) {
             return@get call.respond(HttpStatusCode.NotFound, ErrorDto("Not found"))
         }
+        if (path.split('/').any { it == ".." || it.isEmpty() && path.isNotEmpty() }) return@get call.respond(HttpStatusCode.BadRequest)
         val assetPath = if (path.isEmpty()) "web/index.html" else "web/$path"
-        if (path.split('/').any { it == ".." }) return@get call.respond(HttpStatusCode.BadRequest)
-        val acceptsGzip = call.request.headers[HttpHeaders.AcceptEncoding]?.contains("gzip", ignoreCase = true) == true
         if (path.startsWith("precompressed/")) return@get call.respond(HttpStatusCode.NotFound)
         val gzPath = if (path.isEmpty()) "web/precompressed/index.html.gzbin" else "web/precompressed/$path.gzbin"
-        val gzBytes = if (acceptsGzip) runCatching { context.assets.open(gzPath).use { it.readBytes() } }.getOrNull() else null
-        val bytes = gzBytes ?: runCatching { context.assets.open(assetPath).use { it.readBytes() } }.getOrNull()
+        val gzBytes = if (acceptsGzip(call.request.headers[HttpHeaders.AcceptEncoding])) open(gzPath) else null
+        val bytes = gzBytes ?: open(assetPath)
         if (bytes == null) {
             // Only extensionless paths are SPA routes; a missing .js/.css/…
             // asset must be a real 404, not index.html — serving HTML with
@@ -412,7 +435,7 @@ fun Route.spaRoutes(context: Context) {
                 android.util.Log.w("PocketGit", "SPA asset not found: $assetPath")
                 return@get call.respond(HttpStatusCode.NotFound, ErrorDto("Asset not found: $path"))
             }
-            val indexBytes = runCatching { context.assets.open("web/index.html").use { it.readBytes() } }.getOrNull()
+            val indexBytes = open("web/index.html")
                 ?: return@get call.respond(HttpStatusCode.ServiceUnavailable, ErrorDto("Web UI not built yet. Run: cd web && npm run build"))
             call.response.header(HttpHeaders.CacheControl, "no-cache")
             return@get call.respondBytes(indexBytes, ContentType.Text.Html.withCharset(Charsets.UTF_8))

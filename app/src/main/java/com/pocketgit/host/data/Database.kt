@@ -9,20 +9,22 @@ import androidx.room.TypeConverter
 import androidx.room.TypeConverters
 
 class Converters {
+    // Each reader falls back to the safest value instead of throwing: one
+    // odd row must not take every query that touches the table down with it.
     @TypeConverter fun fromUserRole(value: UserRole): String = value.name
-    @TypeConverter fun toUserRole(value: String): UserRole = UserRole.valueOf(value)
+    @TypeConverter fun toUserRole(value: String): UserRole = runCatching { UserRole.valueOf(value) }.getOrDefault(UserRole.USER)
     @TypeConverter fun fromVisibility(value: Visibility): String = value.name
-    @TypeConverter fun toVisibility(value: String): Visibility = Visibility.valueOf(value)
+    @TypeConverter fun toVisibility(value: String): Visibility = runCatching { Visibility.valueOf(value) }.getOrDefault(Visibility.PRIVATE)
     @TypeConverter fun fromServerRole(value: ServerRole): String = value.name
-    @TypeConverter fun toServerRole(value: String): ServerRole = ServerRole.valueOf(value)
+    @TypeConverter fun toServerRole(value: String): ServerRole = runCatching { ServerRole.valueOf(value) }.getOrDefault(ServerRole.PRIMARY)
     @TypeConverter fun fromIssueState(value: IssueState): String = value.name
-    @TypeConverter fun toIssueState(value: String): IssueState = IssueState.valueOf(value)
+    @TypeConverter fun toIssueState(value: String): IssueState = runCatching { IssueState.valueOf(value) }.getOrDefault(IssueState.OPEN)
     @TypeConverter fun fromPrState(value: PullRequestState): String = value.name
-    @TypeConverter fun toPrState(value: String): PullRequestState = PullRequestState.valueOf(value)
+    @TypeConverter fun toPrState(value: String): PullRequestState = runCatching { PullRequestState.valueOf(value) }.getOrDefault(PullRequestState.CLOSED)
     @TypeConverter fun fromCollabRole(value: CollaboratorRole): String = value.name
-    @TypeConverter fun toCollabRole(value: String): CollaboratorRole = CollaboratorRole.valueOf(value)
+    @TypeConverter fun toCollabRole(value: String): CollaboratorRole = runCatching { CollaboratorRole.valueOf(value) }.getOrDefault(CollaboratorRole.READ)
     @TypeConverter fun fromOrgRole(value: OrgRole): String = value.name
-    @TypeConverter fun toOrgRole(value: String): OrgRole = OrgRole.valueOf(value)
+    @TypeConverter fun toOrgRole(value: String): OrgRole = runCatching { OrgRole.valueOf(value) }.getOrDefault(OrgRole.MEMBER)
 }
 
 @Database(
@@ -165,8 +167,9 @@ interface RepoDao {
     @androidx.room.Query("SELECT * FROM repos ORDER BY updatedAt DESC") suspend fun all(): List<RepoEntity>
     @androidx.room.Query("SELECT * FROM repos WHERE visibility = 'PUBLIC' ORDER BY updatedAt DESC") suspend fun publicRepos(): List<RepoEntity>
     @androidx.room.Query("DELETE FROM repos WHERE id = :id") suspend fun delete(id: Long)
-    @androidx.room.Query("SELECT COUNT(*) FROM issues WHERE repoId = :repoId") suspend fun nextIssueNumber(repoId: Long): Int
-    @androidx.room.Query("SELECT COUNT(*) FROM pull_requests WHERE repoId = :repoId") suspend fun nextPrNumber(repoId: Long): Int
+    // MAX, not COUNT: a number must never be reused, whatever happens to the rows.
+    @androidx.room.Query("SELECT COALESCE(MAX(number), 0) + 1 FROM issues WHERE repoId = :repoId") suspend fun nextIssueNumber(repoId: Long): Int
+    @androidx.room.Query("SELECT COALESCE(MAX(number), 0) + 1 FROM pull_requests WHERE repoId = :repoId") suspend fun nextPrNumber(repoId: Long): Int
 }
 
 @Dao
@@ -177,6 +180,7 @@ interface CollaboratorDao {
     @androidx.room.Query("DELETE FROM collaborators WHERE repoId = :repoId AND userId = :userId") suspend fun delete(repoId: Long, userId: Long)
     @androidx.room.Query("DELETE FROM collaborators WHERE repoId = :repoId") suspend fun deleteAll(repoId: Long)
     @androidx.room.Query("SELECT * FROM collaborators ORDER BY repoId, userId") suspend fun byRepoAll(): List<CollaboratorEntity>
+    @androidx.room.Query("SELECT * FROM collaborators WHERE userId = :userId") suspend fun byUser(userId: Long): List<CollaboratorEntity>
     @androidx.room.Query("DELETE FROM collaborators") suspend fun deleteAllRepos()
 }
 
@@ -186,6 +190,7 @@ interface IssueDao {
     @androidx.room.Update suspend fun update(issue: IssueEntity)
     @androidx.room.Query("SELECT * FROM issues WHERE repoId = :repoId ORDER BY number DESC") suspend fun byRepo(repoId: Long): List<IssueEntity>
     @androidx.room.Query("SELECT * FROM issues WHERE id = :id") suspend fun byId(id: Long): IssueEntity?
+    @androidx.room.Query("SELECT * FROM issues WHERE repoId = :repoId AND number = :number") suspend fun byNumber(repoId: Long, number: Int): IssueEntity?
     @androidx.room.Query("SELECT * FROM issue_comments WHERE issueId = :issueId ORDER BY createdAt ASC") suspend fun comments(issueId: Long): List<IssueCommentEntity>
     @androidx.room.Insert suspend fun insertComment(comment: IssueCommentEntity): Long
     @androidx.room.Query("DELETE FROM issues WHERE repoId = :repoId") suspend fun deleteAll(repoId: Long)
@@ -209,6 +214,7 @@ interface PullRequestDao {
     @androidx.room.Update suspend fun update(pr: PullRequestEntity)
     @androidx.room.Query("SELECT * FROM pull_requests WHERE repoId = :repoId ORDER BY number DESC") suspend fun byRepo(repoId: Long): List<PullRequestEntity>
     @androidx.room.Query("SELECT * FROM pull_requests WHERE id = :id") suspend fun byId(id: Long): PullRequestEntity?
+    @androidx.room.Query("SELECT * FROM pull_requests WHERE repoId = :repoId AND number = :number") suspend fun byNumber(repoId: Long, number: Int): PullRequestEntity?
     @androidx.room.Query("SELECT * FROM pr_comments WHERE pullRequestId = :prId ORDER BY createdAt ASC") suspend fun comments(prId: Long): List<PrCommentEntity>
     @androidx.room.Insert suspend fun insertComment(comment: PrCommentEntity): Long
     @androidx.room.Query("DELETE FROM pull_requests WHERE repoId = :repoId") suspend fun deleteAll(repoId: Long)
@@ -248,6 +254,11 @@ interface WebhookDao {
     @androidx.room.Query("DELETE FROM webhooks WHERE id = :id") suspend fun delete(id: Long)
     @androidx.room.Query("DELETE FROM webhooks WHERE repoId = :repoId") suspend fun deleteAll(repoId: Long)
     @androidx.room.Insert suspend fun insertDelivery(delivery: WebhookDeliveryEntity)
+    @androidx.room.Query("DELETE FROM webhook_deliveries WHERE webhookId = :webhookId") suspend fun deleteDeliveries(webhookId: Long)
+    @androidx.room.Query("DELETE FROM webhook_deliveries WHERE webhookId IN (SELECT id FROM webhooks WHERE repoId = :repoId)") suspend fun deleteDeliveriesForRepo(repoId: Long)
+    /** Keeps only the newest [keep] deliveries of one hook; the history is a diagnostics aid, not an audit log. */
+    @androidx.room.Query("DELETE FROM webhook_deliveries WHERE webhookId = :webhookId AND id NOT IN (SELECT id FROM webhook_deliveries WHERE webhookId = :webhookId ORDER BY id DESC LIMIT :keep)")
+    suspend fun pruneDeliveries(webhookId: Long, keep: Int)
 }
 
 @Dao
@@ -280,6 +291,7 @@ interface OrgMemberDao {
     @androidx.room.Insert(onConflict = androidx.room.OnConflictStrategy.REPLACE) suspend fun upsert(m: OrgMemberEntity)
     @androidx.room.Query("SELECT * FROM org_members WHERE orgId = :orgId ORDER BY userId") suspend fun byOrg(orgId: Long): List<OrgMemberEntity>
     @androidx.room.Query("SELECT * FROM org_members WHERE orgId = :orgId AND userId = :userId") suspend fun find(orgId: Long, userId: Long): OrgMemberEntity?
+    @androidx.room.Query("DELETE FROM org_members WHERE userId = :userId") suspend fun deleteAllForUser(userId: Long)
     @androidx.room.Query("SELECT * FROM org_members WHERE userId = :userId ORDER BY orgId") suspend fun byUser(userId: Long): List<OrgMemberEntity>
     @androidx.room.Query("DELETE FROM org_members WHERE orgId = :orgId AND userId = :userId") suspend fun delete(orgId: Long, userId: Long)
     @androidx.room.Query("DELETE FROM org_members WHERE orgId = :orgId") suspend fun deleteAll(orgId: Long)
@@ -315,11 +327,16 @@ interface TeamRepoDao {
     @androidx.room.Query("DELETE FROM team_repos WHERE repoId = :repoId") suspend fun deleteAllForRepo(repoId: Long)
 }
 
+/** Row of a GROUP BY count. */
+data class RepoCount(val repoId: Long, val count: Int)
+
 @Dao
 interface StarDao {
     @androidx.room.Insert(onConflict = androidx.room.OnConflictStrategy.REPLACE) suspend fun insert(star: StarEntity)
     @androidx.room.Query("SELECT COUNT(*) FROM stars WHERE repoId = :repoId") suspend fun countForRepo(repoId: Long): Int
     @androidx.room.Query("SELECT EXISTS(SELECT 1 FROM stars WHERE userId = :userId AND repoId = :repoId)") suspend fun isStarred(userId: Long, repoId: Long): Boolean
+    /** Star counts for every repository at once, for lists. */
+    @androidx.room.Query("SELECT repoId, COUNT(*) AS count FROM stars GROUP BY repoId") suspend fun countsByRepo(): List<RepoCount>
     @androidx.room.Query("SELECT * FROM stars WHERE userId = :userId ORDER BY createdAt DESC") suspend fun byUser(userId: Long): List<StarEntity>
     @androidx.room.Query("DELETE FROM stars WHERE userId = :userId AND repoId = :repoId") suspend fun delete(userId: Long, repoId: Long)
     @androidx.room.Query("DELETE FROM stars WHERE repoId = :repoId") suspend fun deleteAllForRepo(repoId: Long)

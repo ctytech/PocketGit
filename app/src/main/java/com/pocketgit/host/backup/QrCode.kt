@@ -17,12 +17,10 @@ object QrCode {
             put(EncodeHintType.MARGIN, 4)
         }
         val matrix = QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, sizePx, sizePx, hints)
-        val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
-        for (x in 0 until sizePx) {
-            for (y in 0 until sizePx) {
-                bitmap.setPixel(x, y, if (matrix.get(x, y)) Color.BLACK else Color.WHITE)
-            }
+        // One bulk write: setPixel per point is a JNI call each, a quarter of a million for a code.
+        val pixels = IntArray(sizePx * sizePx) { index ->
+            if (matrix.get(index % sizePx, index / sizePx)) Color.BLACK else Color.WHITE
         }
-        return bitmap
+        return Bitmap.createBitmap(pixels, sizePx, sizePx, Bitmap.Config.ARGB_8888)
     }
 }

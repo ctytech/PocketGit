@@ -2,6 +2,7 @@ package com.pocketgit.host.server
 
 import com.pocketgit.host.data.*
 import com.pocketgit.host.git.GitException
+import androidx.room.withTransaction
 import com.pocketgit.host.git.GitService
 import io.ktor.http.*
 import io.ktor.server.application.*
@@ -49,8 +50,12 @@ fun Route.orgRoutes(s: ServerServices) {
             if (s.db.orgs().byName(body.name) != null || s.db.users().byUsername(body.name) != null) {
                 return@post call.respond(HttpStatusCode.Conflict, ErrorDto("Name '${body.name}' is already taken"))
             }
-            val id = s.db.orgs().insert(OrgEntity(name = body.name, description = body.description))
-            s.db.orgMembers().upsert(OrgMemberEntity(orgId = id, userId = user.id, role = OrgRole.OWNER))
+            // The organization and its first owner in one step: an org without an owner could never be managed.
+            val id = s.db.withTransaction {
+                val newId = s.db.orgs().insert(OrgEntity(name = body.name, description = body.description))
+                s.db.orgMembers().upsert(OrgMemberEntity(orgId = newId, userId = user.id, role = OrgRole.OWNER))
+                newId
+            }
             call.respond(HttpStatusCode.Created, OrgDto(id, body.name, body.description, System.currentTimeMillis(), role = OrgRole.OWNER.name))
         }
 
@@ -76,26 +81,34 @@ fun Route.orgRoutes(s: ServerServices) {
                 if (s.db.repos().byOwnerOrgAndName(org.id, body.name) != null) {
                     return@post call.respond(HttpStatusCode.Conflict, ErrorDto("Repository ${body.name} already exists"))
                 }
+                // An unknown value used to fall back to public.
+                val visibility = parseVisibility(body.visibility)
+                    ?: return@post call.respond(HttpStatusCode.BadRequest, ErrorDto("Visibility must be public or private"))
                 try {
                     s.git.createBare(org.name, body.name, body.initializeReadme, user.username, "${user.username}@pocketgit.local")
                 } catch (e: GitException) {
                     return@post call.respond(HttpStatusCode.Conflict, ErrorDto(e.message ?: "Could not create repository"))
                 }
                 val repo = RepoEntity(
-                    ownerId = 0, ownerOrgId = org.id, name = body.name, description = body.description,
-                    visibility = runCatching { Visibility.valueOf(body.visibility.uppercase()) }.getOrDefault(Visibility.PUBLIC),
+                    ownerId = 0, ownerOrgId = org.id, name = body.name, description = body.description, visibility = visibility,
                 )
-                val id = s.db.repos().insert(repo)
-                call.respond(HttpStatusCode.Created, s.repoDto(repo.copy(id = id), org.name, user))
+                val id = try {
+                    s.db.repos().insert(repo)
+                } catch (e: Exception) {
+                    runCatching { s.git.delete(org.name, body.name) }
+                    throw e
+                }
+                call.respond(HttpStatusCode.Created, s.repoDtos(listOf(repo.copy(id = id)), user).single())
             }
 
             get("/members") {
                 val user = call.requireUser(s)
                 val org = call.orgOr404(call.parameters["name"]!!)
                 call.requireOrgMember(user, org)
+                val users = s.db.users().all().associateBy { it.id }
                 call.respond(
                     s.db.orgMembers().byOrg(org.id).mapNotNull { m ->
-                        s.db.users().byId(m.userId)?.let { OrgMemberDto(it.id, it.username, m.role.name) }
+                        users[m.userId]?.let { OrgMemberDto(it.id, it.username, m.role.name) }
                     },
                 )
             }
@@ -175,7 +188,14 @@ fun Route.orgRoutes(s: ServerServices) {
                     call.requireOrgOwner(user, org)
                     val team = call.teamOr404(org)
                     val body = call.receive<CreateTeamRequest>()
-                    val updated = team.copy(name = body.name.ifBlank { team.name }, description = body.description)
+                    val name = body.name.trim().ifBlank { team.name }
+                    if (!GitService.isValidName(name)) {
+                        return@patch call.respond(HttpStatusCode.BadRequest, ErrorDto("Invalid team name"))
+                    }
+                    if (name != team.name && s.db.teams().byOrg(org.id).any { it.name.equals(name, ignoreCase = true) }) {
+                        return@patch call.respond(HttpStatusCode.Conflict, ErrorDto("Team '$name' already exists"))
+                    }
+                    val updated = team.copy(name = name, description = body.description)
                     s.db.teams().update(updated)
                     call.respond(TeamDto(updated.id, updated.orgId, updated.name, updated.description, updated.createdAt))
                 }
@@ -185,9 +205,11 @@ fun Route.orgRoutes(s: ServerServices) {
                     val org = call.orgOr404(call.parameters["name"]!!)
                     call.requireOrgOwner(user, org)
                     val team = call.teamOr404(org)
-                    s.db.teamMembers().deleteAll(team.id)
-                    s.db.teamRepos().deleteAll(team.id)
-                    s.db.teams().delete(team.id)
+                    s.db.withTransaction {
+                        s.db.teamMembers().deleteAll(team.id)
+                        s.db.teamRepos().deleteAll(team.id)
+                        s.db.teams().delete(team.id)
+                    }
                     call.respond(HttpStatusCode.NoContent)
                 }
                 get("/members") {
@@ -195,9 +217,10 @@ fun Route.orgRoutes(s: ServerServices) {
                     val org = call.orgOr404(call.parameters["name"]!!)
                     call.requireOrgMember(user, org)
                     val team = call.teamOr404(org)
+                    val users = s.db.users().all().associateBy { it.id }
                     call.respond(
                         s.db.teamMembers().byTeam(team.id).mapNotNull { m ->
-                            s.db.users().byId(m.userId)?.let { TeamMemberDto(it.id, it.username) }
+                            users[m.userId]?.let { TeamMemberDto(it.id, it.username) }
                         },
                     )
                 }
@@ -231,10 +254,12 @@ fun Route.orgRoutes(s: ServerServices) {
                     val org = call.orgOr404(call.parameters["name"]!!)
                     call.requireOrgMember(user, org)
                     val team = call.teamOr404(org)
+                    // One read for the repositories and their owners, not two per link.
+                    val lookups = s.repoLookups(null)
                     call.respond(
                         s.db.teamRepos().byTeam(team.id).mapNotNull { link ->
-                            val repo = s.db.repos().byId(link.repoId) ?: return@mapNotNull null
-                            val ownerName = s.ownerNameFor(repo) ?: return@mapNotNull null
+                            val repo = lookups.reposById[link.repoId] ?: return@mapNotNull null
+                            val ownerName = s.ownerNameFor(repo, lookups.users, lookups.orgs) ?: return@mapNotNull null
                             TeamRepoDto(repo.id, ownerName, repo.name, link.access.name)
                         },
                     )
@@ -262,6 +287,9 @@ fun Route.orgRoutes(s: ServerServices) {
                     call.requireOrgOwner(user, org)
                     val team = call.teamOr404(org)
                     val (repo, _) = s.requireRepo(call.parameters["owner"]!!, call.parameters["repo"]!!)
+                    if (repo.ownerOrgId != org.id) {
+                        return@delete call.respond(HttpStatusCode.BadRequest, ErrorDto("Repository is not owned by this organization"))
+                    }
                     s.db.teamRepos().delete(team.id, repo.id)
                     call.respond(HttpStatusCode.NoContent)
                 }

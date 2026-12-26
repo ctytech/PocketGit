@@ -6,6 +6,10 @@ import com.pocketgit.host.data.LfsObjectEntity
 import com.pocketgit.host.data.PocketGitDatabase
 import com.pocketgit.host.data.RepoEntity
 import java.io.File
+import java.util.concurrent.atomic.AtomicLong
+
+// How long a storage measurement may be reused.
+private const val MEASURE_CACHE_NANOS = 3_000_000_000L
 
 /**
  * PocketGit keeps all hosted bytes in its app-private working store:
@@ -27,6 +31,22 @@ class StorageManager(private val context: Context) {
 
     fun workingPath(owner: String, repo: String): String =
         File(workingRoot, "$owner/$repo.git").absolutePath
+
+    private val measuredAt = AtomicLong(Long.MIN_VALUE / 4)
+    @Volatile private var lastMeasurement: StorageUsage? = null
+
+    /**
+     * [measureStorage], but reused for a few seconds: measuring walks every
+     * repository, and the dashboard asks on each refresh.
+     */
+    suspend fun measure(db: PocketGitDatabase): StorageUsage {
+        val cached = lastMeasurement
+        if (cached != null && System.nanoTime() - measuredAt.get() < MEASURE_CACHE_NANOS) return cached
+        return measureStorage(this, db).also {
+            lastMeasurement = it
+            measuredAt.set(System.nanoTime())
+        }
+    }
 }
 
 data class RepoUsage(
@@ -57,9 +77,12 @@ fun File.directoryBytes(): Long = walkTopDown().filter { it.isFile }.sumOf { it.
 suspend fun measureStorage(storage: StorageManager, db: PocketGitDatabase): StorageUsage {
     val repos = db.repos().all()
     val lfs = db.lfsObjects().all().groupBy { it.repoId }
+    // Owners looked up once, not per repository.
+    val orgs = db.orgs().all().associateBy { it.id }
+    val users = db.users().all().associateBy { it.id }
     val usages = repos.map { repo: RepoEntity ->
-        val owner = if (repo.ownerOrgId != null) db.orgs().byId(repo.ownerOrgId)?.name.orEmpty()
-        else db.users().byId(repo.ownerId)?.username.orEmpty()
+        val owner = if (repo.ownerOrgId != null) orgs[repo.ownerOrgId]?.name.orEmpty()
+        else users[repo.ownerId]?.username.orEmpty()
         val dir = File(storage.workingRoot, "$owner/${repo.name}.git")
         val objects: List<LfsObjectEntity> = lfs[repo.id].orEmpty()
         RepoUsage(

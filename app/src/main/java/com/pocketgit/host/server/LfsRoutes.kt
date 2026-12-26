@@ -16,8 +16,6 @@ import io.ktor.server.application.*
 import io.ktor.server.request.*
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
@@ -25,6 +23,7 @@ import kotlinx.serialization.json.Json
 
 private val LfsJson = Json { ignoreUnknownKeys = true; encodeDefaults = false; explicitNulls = false }
 private val LfsMediaType = ContentType.parse("application/vnd.git-lfs+json")
+private val HOST_HEADER = Regex("""^[A-Za-z0-9.\-:\[\]]+$""")
 
 @Serializable private data class LfsBatchRequest(val operation: String, val objects: List<LfsRequestObject> = emptyList())
 @Serializable private data class LfsRequestObject(val oid: String, val size: Long)
@@ -87,7 +86,9 @@ fun Route.lfsRoutes(s: ServerServices) {
     suspend fun ApplicationCall.lfsBaseUrl(owner: String, repo: String): String {
         val settings = s.db.settings()
         val scheme = if (settings.httpsEnabled()) "https" else "http"
-        val host = request.headers[HttpHeaders.Host]?.trim()?.takeIf { it.isNotBlank() }
+        // The Host header names the address the client reached us on; only a
+        // plain host[:port] is accepted from it.
+        val host = request.headers[HttpHeaders.Host]?.trim()?.takeIf { HOST_HEADER.matches(it) }
             ?: "${localIpAddress()}:${settings.httpPort()}"
         return "$scheme://$host/$owner/$repo.git/info/lfs"
     }
@@ -122,6 +123,8 @@ fun Route.lfsRoutes(s: ServerServices) {
                 return@post call.respond(HttpStatusCode.PayloadTooLarge, ErrorDto("Too many LFS objects in one batch"))
             }
             val base = call.lfsBaseUrl(call.parameters["owner"]!!, call.parameters["repo"]!!.removeSuffix(".git"))
+            // One read of what this repository stores, instead of one per object (up to 1000 per batch).
+            val stored = s.db.lfsObjects().byRepo(repo.id).mapTo(HashSet()) { it.oid }
             val results = body.objects.map { obj ->
                 when {
                     !isValidLfsOid(obj.oid) -> LfsResponseObject(obj.oid, obj.size, error = LfsObjectError(422, "Invalid SHA-256 object id"))
@@ -130,13 +133,13 @@ fun Route.lfsRoutes(s: ServerServices) {
                         obj.oid, obj.size,
                         error = LfsObjectError(413, "Object exceeds the ${s.lfs.maxObjectBytes / (1024 * 1024)} MB limit"),
                     )
-                    body.operation == "upload" && s.lfs.isAvailable(repo.id, obj.oid) ->
+                    body.operation == "upload" && obj.oid in stored ->
                         LfsResponseObject(obj.oid, obj.size) // already stored: no upload action
                     body.operation == "upload" -> LfsResponseObject(
                         obj.oid, obj.size,
                         actions = LfsActions(upload = LfsAction("$base/objects/${obj.oid}")),
                     )
-                    s.lfs.isAvailable(repo.id, obj.oid) -> LfsResponseObject(
+                    obj.oid in stored -> LfsResponseObject(
                         obj.oid, obj.size,
                         actions = LfsActions(download = LfsAction("$base/objects/${obj.oid}")),
                     )
@@ -176,7 +179,8 @@ fun Route.lfsRoutes(s: ServerServices) {
             } catch (e: IllegalArgumentException) {
                 call.respond(HttpStatusCode.BadRequest, ErrorDto(e.message ?: "Invalid object"))
             } catch (e: java.io.IOException) {
-                call.respond(HttpStatusCode.InternalServerError, ErrorDto(e.message ?: "Could not store object"))
+                // No path or internal detail in the answer.
+                call.respond(HttpStatusCode.InternalServerError, ErrorDto("Could not store object"))
             }
         }
 

@@ -161,8 +161,8 @@ private fun PocketGitNavHost(viewModel: MainViewModel) {
                 composable("access") { AccessScreen(viewModel, nav) }
                 composable("scan") {
                     QrScanScreen(
-                        onScanned = { url, token ->
-                            viewModel.pairAsReplica(url, token)
+                        onScanned = { url, token, cert ->
+                            viewModel.pairAsReplica(url, token, cert)
                             nav.popBackStack()
                         },
                         onCancel = { nav.popBackStack() },

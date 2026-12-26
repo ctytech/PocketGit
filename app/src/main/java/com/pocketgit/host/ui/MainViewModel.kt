@@ -10,8 +10,9 @@ import com.pocketgit.host.data.*
 import com.pocketgit.host.server.localIpAddress
 import com.pocketgit.host.service.PocketGitService
 import com.pocketgit.host.storage.StorageUsage
-import com.pocketgit.host.storage.measureStorage
 import com.pocketgit.host.util.Security
+import com.pocketgit.host.util.rootMessage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -33,7 +34,7 @@ data class ServerUiState(
     val primaryUrl: String = "",
 )
 
-data class PairingUiState(val url: String, val token: String)
+data class PairingUiState(val url: String, val token: String, val cert: String? = null)
 
 class MainViewModel(private val context: Context) : ViewModel() {
     private val container = (context.applicationContext as PocketGitApp).container
@@ -125,7 +126,7 @@ class MainViewModel(private val context: Context) : ViewModel() {
 
     private fun refreshStorage() {
         viewModelScope.launch(Dispatchers.IO) {
-            _storage.value = runCatching { measureStorage(container.storage, container.db) }.getOrNull()
+            _storage.value = runCatching { container.storage.measure(container.db) }.getOrNull()
         }
     }
 
@@ -145,6 +146,8 @@ class MainViewModel(private val context: Context) : ViewModel() {
                 _setupComplete.value = true
                 refreshLists()
                 showMessage("Admin account created. Start the server when you are ready.")
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 showMessage(e.message ?: "Could not create admin account")
             }
@@ -177,6 +180,12 @@ class MainViewModel(private val context: Context) : ViewModel() {
     fun setUserEnabled(user: UserEntity, enabled: Boolean) {
         viewModelScope.launch {
             if (!ensurePrimary()) return@launch
+            if (!enabled && user.role == UserRole.ADMIN &&
+                container.db.users().all().none { it.role == UserRole.ADMIN && it.enabled && it.id != user.id }
+            ) {
+                showMessage("The last administrator cannot be disabled")
+                return@launch
+            }
             container.db.users().update(user.copy(enabled = enabled))
             refreshLists()
         }
@@ -197,6 +206,8 @@ class MainViewModel(private val context: Context) : ViewModel() {
             _pairing.value = PairingUiState(
                 url = "${if (settings.httpsEnabled()) "https" else "http"}://${localIpAddress()}:${settings.httpPort()}",
                 token = token,
+                // Replicas pin it, so they can later tell the primary from an impostor.
+                cert = container.services.certificateFingerprint(),
             )
             refreshLists()
             showMessage("Pairing code generated. Scan it on the backup phone.")
@@ -214,21 +225,48 @@ class MainViewModel(private val context: Context) : ViewModel() {
         }
     }
 
-    fun pairAsReplica(url: String, token: String) {
-        viewModelScope.launch {
+    /**
+     * Pairs this device with a primary. It only becomes a replica once the
+     * first sync has succeeded: a wrong address or token used to leave a
+     * phone that rejected every push and held no data.
+     */
+    fun pairAsReplica(url: String, token: String, cert: String? = null) {
+        viewModelScope.launch(Dispatchers.IO) {
             val cleanedUrl = url.trim().trimEnd('/')
             val parsed = runCatching { java.net.URI(cleanedUrl) }.getOrNull()
             if (parsed == null || parsed.scheme !in listOf("http", "https") || parsed.host.isNullOrBlank() || token.isBlank()) {
                 showMessage("Invalid pairing details. Expected http(s)://host:port plus a token.")
                 return@launch
             }
-            container.db.settings().put(SettingEntity(SettingsKeys.BACKUP_PRIMARY_URL, cleanedUrl))
-            container.db.settings().put(SettingEntity(SettingsKeys.BACKUP_PRIMARY_TOKEN, token.trim()))
-            container.db.settings().put(SettingEntity(SettingsKeys.SERVER_ROLE, ServerRole.REPLICA.name))
+            val settings = container.db.settings()
+            val wasPrimary = settings.serverRole() != ServerRole.REPLICA
+            settings.put(SettingEntity(SettingsKeys.BACKUP_PRIMARY_URL, cleanedUrl))
+            settings.put(SettingEntity(SettingsKeys.BACKUP_PRIMARY_TOKEN, token.trim()))
+            settings.put(SettingEntity(SettingsKeys.BACKUP_PRIMARY_CERT, cert ?: ""))
             _pairing.value = null
+            showMessage("Syncing from $cleanedUrl…")
+            val synced = try {
+                container.sync.pullFromPrimary(cleanedUrl, token.trim())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                container.logBuffer.log("ERROR", "Pairing with $cleanedUrl failed: ${e.rootMessage}")
+                if (wasPrimary) {
+                    // Nothing was imported: leave this device exactly as it was.
+                    settings.put(SettingEntity(SettingsKeys.BACKUP_PRIMARY_URL, ""))
+                    settings.put(SettingEntity(SettingsKeys.BACKUP_PRIMARY_TOKEN, ""))
+                    settings.put(SettingEntity(SettingsKeys.BACKUP_PRIMARY_CERT, ""))
+                }
+                refreshServerState()
+                showMessage("Pairing failed: ${e.rootMessage}")
+                return@launch
+            }
+            settings.put(SettingEntity(SettingsKeys.SERVER_ROLE, ServerRole.REPLICA.name))
+            settings.put(SettingEntity(SettingsKeys.BACKUP_LAST_SYNC_AT, System.currentTimeMillis().toString()))
+            settings.put(SettingEntity(SettingsKeys.BACKUP_LAST_SYNC_OK, "true"))
             refreshServerState()
-            showMessage("Paired as replica of $cleanedUrl. Syncing now…")
-            syncNow()
+            refreshLists()
+            showMessage("Paired as replica of $cleanedUrl. Synced $synced repositories.")
         }
     }
 
@@ -237,26 +275,30 @@ class MainViewModel(private val context: Context) : ViewModel() {
         viewModelScope.launch(Dispatchers.IO) {
             val url = container.db.settings().get(SettingsKeys.BACKUP_PRIMARY_URL)
             val token = container.db.settings().get(SettingsKeys.BACKUP_PRIMARY_TOKEN)
-            if (url.isNullOrBlank() || token.isNullOrBlank()) {
+            if (url.isNullOrBlank() || token.isNullOrBlank() || container.db.settings().serverRole() != ServerRole.REPLICA) {
                 showMessage("Not paired as a replica yet")
                 return@launch
             }
-            val result = runCatching { container.sync.pullFromPrimary(url, token) }
-            if (result.isFailure) {
-                android.util.Log.e("PocketGit", "Replica sync failed", result.exceptionOrNull())
+            val outcome = try {
+                Result.success(container.sync.pullFromPrimary(url, token))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
             }
-            val ok = result.isSuccess
+            val ok = outcome.isSuccess
             if (ok) {
-                container.logBuffer.log("INFO", "Replica sync succeeded (${result.getOrNull() ?: 0} repos)")
+                container.logBuffer.log("INFO", "Replica sync succeeded (${outcome.getOrNull() ?: 0} repos)")
             } else {
-                val error = result.exceptionOrNull()
-                container.logBuffer.log("ERROR", "Replica sync failed: ${error?.message ?: error?.javaClass?.simpleName ?: "unknown error"}")
+                val error = outcome.exceptionOrNull()
+                android.util.Log.e("PocketGit", "Replica sync failed", error)
+                container.logBuffer.log("ERROR", "Replica sync failed: ${error?.rootMessage ?: "unknown error"}")
             }
             container.db.settings().put(SettingEntity(SettingsKeys.BACKUP_LAST_SYNC_AT, System.currentTimeMillis().toString()))
             container.db.settings().put(SettingEntity(SettingsKeys.BACKUP_LAST_SYNC_OK, ok.toString()))
             refreshServerState()
             refreshLists()
-            showMessage(if (ok) "Sync succeeded" else "Sync failed: ${result.exceptionOrNull()?.message ?: "see Logs"}")
+            showMessage(if (ok) "Sync succeeded" else "Sync failed: ${outcome.exceptionOrNull()?.rootMessage ?: "see Logs"}")
         }
     }
 
@@ -271,6 +313,7 @@ class MainViewModel(private val context: Context) : ViewModel() {
             container.db.settings().put(SettingEntity(SettingsKeys.SERVER_ROLE, ServerRole.PRIMARY.name))
             container.db.settings().put(SettingEntity(SettingsKeys.BACKUP_PRIMARY_URL, ""))
             container.db.settings().put(SettingEntity(SettingsKeys.BACKUP_PRIMARY_TOKEN, ""))
+            container.db.settings().put(SettingEntity(SettingsKeys.BACKUP_PRIMARY_CERT, ""))
             refreshServerState()
             showMessage("This device is now the primary. Generate a pairing code for its backups.")
         }
@@ -286,6 +329,11 @@ class MainViewModel(private val context: Context) : ViewModel() {
             }
             if (httpPort == sshPort) {
                 showMessage("HTTP and SSH ports must differ")
+                return@launch
+            }
+            // Behind HTTPS the engine itself listens there, on loopback.
+            if (httpPort == com.pocketgit.host.server.LOOPBACK_PORT) {
+                showMessage("Port $httpPort is reserved")
                 return@launch
             }
             val settings = container.db.settings()
