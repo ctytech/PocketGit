@@ -4,7 +4,98 @@ PocketGit is documented in milestones (v1, v1.1, v1.2). The Android
 `versionName` is an independent build field; the milestone names here and in
 the guides identify the feature set.
 
-## v1.2 — Interface, LFS and revocable backups (current)
+## Unreleased — code audit: correctness, efficiency, robustness
+
+A full audit of the server, transport, sync, routes, phone console and web UI.
+Everything below is covered by JVM tests (96, up from 40), including a new
+integration test that runs real `git` against the embedded server.
+
+### Upgrade notes
+
+- **HTTPS certificate is reissued on first start.** The new certificate
+  carries a `subjectAltName` entry (browsers refuse one without it). Clients
+  that trusted the old certificate must trust the new one; replicas that
+  paired over HTTPS are unaffected because nothing was pinned before.
+- **Replica sync now pins the primary's certificate** (from the pairing QR, or
+  learned on the first successful sync). After a primary regenerates its
+  certificate — server name change, expiry, reinstall — pair its replicas
+  again. Until then the sync stops with *The primary's HTTPS certificate
+  changed*.
+- **Git pushes over HTTPS are limited to 1 GiB.** Larger history goes through
+  Git LFS or several pushes.
+- **Web uploads are limited** to 256 MiB compressed (1 GiB expanded), release
+  assets to 512 MiB, blob previews to 2 MiB (413 with the reason).
+
+### Fixed
+
+- **Replica sync could silently corrupt the mirror.** The incremental fetch
+  sent a flush-pkt between its `have` lines and `done`; JGit answered with a
+  bare ACK and no packfile, yet the refs were moved anyway, so the replica
+  ended up pointing at objects it never received. The request now has the
+  form git itself sends, and refs only move once every advertised object is
+  present locally.
+- **Every sync re-downloaded the whole repository** and left another full pack
+  behind. Syncs are now incremental (a small delta pack for a new commit) and
+  skip the transfer entirely when nothing moved.
+- **Git over HTTP held every clone and push in the heap**, which could take
+  the phone's memory on a large repository. Fetches stream to the response and
+  pushes are spooled to disk. Push handling no longer blocks the Netty event
+  loop while webhooks and replica notifications run.
+- **Anonymous clones of public repositories** and **owner names typed in
+  another case** work over git HTTP (both were refused/not found in an
+  earlier draft of this transport); the default branch can no longer be
+  deleted over HTTP or SSH, which left a repository un-clonable.
+- **Issue and PR numbers** could collide when two were opened at once; they
+  are now allocated in a transaction. Repository deletion cascades in one
+  transaction, including webhook deliveries and LFS metadata.
+- **Missing route:** `PATCH /repos/{owner}/{repo}/pulls/{number}` (documented
+  and used by the web UI) is implemented.
+- **Sub-folder listings** of a repository tree returned nothing for the
+  folder's own entries; tarball uploads lost executable and symlink bits;
+  uploaded trees were not written in git's canonical order; a failed branch
+  push was reported as success; deleted files appeared as `/dev/null` in
+  diffs; deleting a tag that did not exist answered 204; a PR diff included
+  commits already on the base branch; a tar.gz handle leaked on error.
+- **Merges, web uploads, fork syncs and tags made through the API** never
+  reached webhooks or replicas. They now go through the same path as a git
+  push.
+- **Server lifecycle:** a start that failed (port in use, bad certificate)
+  left the engine or proxy running; a stop during a start left a zombie
+  engine. Start/stop are serialised, failures are cleaned up and logged, and
+  the foreground service stops itself rather than claiming to run.
+- **First sync after start** waited a whole interval; a freshly paired replica
+  now catches up right away, and a changed interval applies within 30 s.
+- **The TLS proxy** shared `Dispatchers.IO` with request handlers (two parked
+  threads per HTTPS connection) and could not stop its pumps; it has its own
+  pool and `stop()` closes live connections.
+- **Self-signed certificate had no `subjectAltName`**, which browsers reject
+  without a "proceed" option. The keystore is written atomically and replaced
+  when damaged, renamed or near expiry.
+- **Pairing turned the phone into a replica before the first sync**; a wrong
+  address or token left it rejecting pushes with no data. The role changes
+  only after a successful sync.
+- **Visible-in-logs list crashed** when two entries shared a millisecond; the
+  QR code was drawn pixel by pixel on the main thread; the activity feed and
+  repository lists issued several queries per row; the web SPA decompressed
+  its bundle from the APK on every request and reused a cached asset only
+  when `gzip` appeared anywhere in `Accept-Encoding`.
+- Registration races (single-use invites, unique usernames), a malformed
+  stored hash that crashed login, and unknown enum values that silently fell
+  back to defaults — notably a repository becoming **public**.
+- Web: unknown paths rendered a blank page, requests could wait forever, a
+  too-large file showed "could not read", and an added line starting with
+  `---` was coloured as a diff header.
+
+### Added
+
+- Certificate pinning for replica sync; pairing QR and API carry the primary's
+  certificate SHA-256 (`cert`).
+- `truncated` on diff files, 413 with the limit for oversized requests, strict
+  validation (400 with the reason) across the API.
+- Tests: auth concurrency, sync wire format, mirror sync against the real git
+  routes, real `git` CLI clone/push, TLS proxy round trip, trust manager,
+  certificate generator, bounded uploads, asset cache.
+
 
 ### Added
 

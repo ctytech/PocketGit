@@ -40,9 +40,14 @@ it builds the database, `GitService`, `StorageManager`, `LfsStore`,
 server and `PocketGitServer`.
 
 `PocketGitService` is a foreground service with type `specialUse`; it calls
-`PocketGitServer.start()` once (guarded by an atomic flag) and cancels the
-sync timer on stop. `BootReceiver` (optional, `server.auto_start`) starts the
-same service after `BOOT_COMPLETED` / `MY_PACKAGE_REPLACED`.
+`PocketGitServer.start()` and cancels the sync timer on stop. Start and stop
+are serialised by a lifecycle mutex, so a stop that lands during a start waits
+for it and then really shuts the engine down. A failed start (port taken,
+unreadable certificate) tears down whatever came up, logs `Server start
+failed on port N: …` and returns false; the service then stops itself instead
+of showing a "running" notification with nothing behind it. `BootReceiver`
+(optional, `server.auto_start`) starts the same service after
+`BOOT_COMPLETED` / `MY_PACKAGE_REPLACED`.
 
 ## Request paths
 
@@ -60,12 +65,44 @@ swallowed `/assets/*.js` and broke the SPA. The SPA fallback uses
 `call.request.path()` (Ktor 3's tailcard parameter is unreliable) and returns
 404 for missing file-like assets instead of HTML.
 
+### Request pipeline and git transfers
+
+Ktor's Netty engine runs the call pipeline on its event loop. Every handler
+here reads SQLite or the object database, so `PocketGitServer` moves the
+pipeline to `Dispatchers.IO` at the `Setup` phase and keeps the loop free to
+accept and pump other connections.
+
+Git pack exchanges never sit in the heap: a clone's pack is streamed to the
+response with `respondOutputStream` as JGit writes it, and a push is spooled
+to a temporary file (1 GiB cap) before `ReceivePack` indexes it. The upload-pack
+negotiation itself is read whole with a 16 MiB cap. Post-push work
+(webhooks, replica notifications) runs on a background scope, so a slow or
+unreachable receiver never holds a push response or an SSH channel open. The
+same ref update happens behind git's back when the API merges a PR, commits an
+upload, syncs a fork or creates a tag: those go through the same
+`PushHandler`, so hooks and replicas hear of them too.
+
+A `PreReceiveHook` shared by HTTP and SSH refuses to delete the branch HEAD
+points at: a bare repository without its default branch has nothing to clone.
+
 ### HTTPS
 
 Ktor 3.0.3 exposes no `ssl()` connector here. In HTTPS mode Ktor binds
 `127.0.0.1:18080`; a pure-JDK `TlsProxy` terminates TLS on the configured
 port with a generated PKCS12 certificate and pumps both directions
 concurrently. Running the pumps sequentially deadlocked the response.
+
+Each open connection parks two threads in blocking reads for as long as it
+lasts, so the proxy has its own thread pool rather than `Dispatchers.IO`,
+which also serves request handlers and streamed bodies. `stop()` closes the
+listener and every tracked socket: cancelling threads alone never unblocks a
+socket read. A handshake that never starts times out after 30 s.
+
+`CertGenerator` writes the keystore atomically and names the server in a
+`subjectAltName` extension (browsers match the host against it, never the CN,
+so a certificate without it cannot even be clicked through), plus `localhost`
+and `127.0.0.1`. At start the keystore is replaced when it is unreadable,
+issued for another server name, or within 30 days of expiry.
 
 ## Storage and data
 
@@ -234,6 +271,14 @@ See [Backup and restore](backup-and-restore.md) for procedures and caveats.
   for a year (index is no-cache). Router-view key is `route.path`, so query
   changes (repo tabs/search) are handled by watchers without remounting the
   page. Initial JS is ~134 kB raw / 51 kB gzip (was 223/76 before this round).
+- **Failing fast:** every API request has a 30 s timeout (uploads 10 min), so a
+  sleeping or unreachable phone produces a message instead of an endless
+  spinner. Unknown paths render a 404 page. A file above the server's preview
+  limit says so, and a patch the server cut short is marked as truncated.
+- **Static assets:** APK asset bytes (plain and gzip) are cached in memory in
+  a size-bounded LRU, so the bundle is decompressed once per process rather
+  than on every page load. `Accept-Encoding` is parsed with q-values, so
+  `gzip;q=0` is honoured.
 
 ## Phone console
 
@@ -262,16 +307,26 @@ See [Backup and restore](backup-and-restore.md) for procedures and caveats.
   `FOREGROUND_SERVICE_SPECIAL_USE` permission. This avoids Android 15's
   six-hour dataSync limit. `BootReceiver` is exported for system broadcasts
   and gated by `server.auto_start`.
-- `SyncEngine` uses `HttpsURLConnection` with a trust-all context for the
-  primary's self-signed certificate (token still required). Raw-socket
-  upload-pack is used because JGit's HttpURLConnection-based transport stalls
-  on Android. Both directions of the Ktor TLS proxy must pump concurrently.
+- Raw-socket upload-pack is used for replica sync because JGit's
+  HttpURLConnection-based transport stalls on Android. The mirror tells the
+  primary what it already has (`have` lines followed directly by `done`, as
+  git sends it), so a sync fetches a small delta pack instead of the whole
+  repository; when nothing moved it skips the transfer entirely. Before each
+  fetch the advertised refs are compared with the local ones, and refs only
+  move once every advertised object is present locally. A flush-pkt between
+  the haves and `done` made JGit answer with a bare ACK and no pack.
+- The HTTPS sync channel pins the primary's certificate instead of trusting
+  anything that answers: the pairing QR carries its SHA-256 (`cert`), and a
+  manual pairing learns it on the first successful sync. See
+  [Security](security.md#transport).
 
 ## Known bounds
 
 - LAN/VPN only; no rate limiting, MFA, CA-issued TLS, PAT scopes, LFS locks,
   LFS over SSH, automatic failover, rename, or rich diff UI.
 - Git LFS per-object limit 100 MiB; no total quota beyond disk.
+- Request limits (413 above): 2 MiB blob preview, 512 KiB per patch, 256 MiB
+  web upload (1 GiB expanded), 512 MiB release asset, 1 GiB per git push.
 - Snapshot is a full metadata JSON plus repo/LFS fetch, not an encrypted
   backup archive.
 - Webhook only delivers `push`; in-memory logs keep 200 entries.
@@ -280,8 +335,12 @@ See [Backup and restore](backup-and-restore.md) for procedures and caveats.
 
 ## Verification snapshot
 
-The code was verified with 40 JVM unit tests (39 pass, 1 env-gated skip), the
-105-check `scripts/e2e_api.py` suite against an API 35 emulator, Chrome
+The code is verified with 96 JVM unit tests (95 pass, 1 env-gated skip),
+including an integration test that runs the real git routes on the embedded
+Netty engine with the real `git` CLI (clone, chunked push, default-branch
+protection) and the replica mirror against them (full, unchanged and
+incremental syncs). Earlier rounds also ran the 105-check
+`scripts/e2e_api.py` suite against an API 35 emulator, Chrome
 desktop/mobile screenshots, uiautomator phone checks, real git-lfs 3.8.1 and a
 reboot auto-start check. See [Testing](testing.md) for the reproducible matrix
 and the exact commands.

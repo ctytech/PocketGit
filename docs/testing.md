@@ -10,7 +10,7 @@ command.
 
 | Layer | Command / method | Latest result |
 |---|---|---|
-| JVM unit tests | `./gradlew :app:testDebugUnitTest` | **40 tests: 39 pass, 1 skipped** (env-gated) |
+| JVM unit tests | `./gradlew :app:testDebugUnitTest` | **96 tests: 95 pass, 1 skipped** (env-gated) |
 | Android lint (minSdk 29) | `./gradlew :app:lintDebug` | **0 errors, 29 warnings** |
 | Android 10 sync | API 29 emulator, QR pairing → HTTPS replica sync | **success** |
 | Web type-check + build | `cd web && npm run build` | **pass**; initial JS ~134 kB raw / 51 kB gzip |
@@ -51,10 +51,28 @@ Covers:
 - QR scanner helpers and the pairing payload → ZXing encode → decode round-trip.
 - **`LfsStoreTest`**: OID format, SHA-256 upload, mismatch rejection, size
   limit, metadata and repo deletion cleanup.
+- **`AuthServiceTest`** with yielding in-memory DAOs: invites stay single-use
+  and usernames unique under concurrency, a damaged password row cannot crash
+  a login, PAT-first git auth, session pruning and the batched permission
+  index.
+- **`GitHttpIntegrationTest`**: the real git routes on the embedded Netty
+  engine — anonymous/public/private/pairing-token access, replica 403,
+  oversize 413, and the real `git` CLI cloning 3 MB, pushing a chunked
+  >1 MiB pack, and being refused a default-branch deletion.
+- **Mirror sync** through those routes: a full first sync, no transfer when
+  nothing changed, a delta pack of a few hundred bytes for a new commit, and
+  deleted branches disappearing.
+- **`TlsProxyTest`** (real TLS sockets, both directions, `stop()` closing an
+  idle connection), **`PinnedTrustManagerTest`**, **`CertGeneratorTest`**
+  (keystore replaced when damaged or renamed, subjectAltName present),
+  request parsing, bounded uploads and the asset cache.
 
 `JGitHttpCloneTest` is a live clone check and is skipped unless
 `POCKETGIT_TEST_URL` (and optionally `POCKETGIT_TEST_TOKEN`) is set. It is the
-single intentional skip in the 40.
+single intentional skip in the 96.
+
+`GitHttpIntegrationTest` needs `git` on the `PATH` (its one CLI case is
+skipped otherwise) and binds loopback ports; nothing else does.
 
 ## 2. Web build and asset checks
 
@@ -214,10 +232,12 @@ Useful when changing sync, auth tokens, snapshot format or LFS replication.
 1. Primary has admin + repos (public/private/org/empty are covered by the E2E
    run above). On a second AVD, install PocketGit and complete first-run setup.
 2. Primary **Backup → Generate pairing code** (or POST
-   `/api/v1/admin/backup/pairing`). Response is `{url, token}`; the QR payload
-   is `{type:"pocketgit-pair", url, token}`.
-3. Replica **Backup → Scan pairing QR code** or enter URL+token → the app sets
-   role REPLICA and syncs.
+   `/api/v1/admin/backup/pairing`). Response is `{url, token, cert}`; the QR
+   payload is `{type:"pocketgit-pair", url, token, cert}` (`cert` is the
+   SHA-256 of the primary's HTTPS certificate, absent over HTTP).
+3. Replica **Backup → Scan pairing QR code** or enter URL+token → the app
+   syncs first and sets role REPLICA only once that sync has succeeded. A
+   wrong address or token leaves it a primary and shows **Pairing failed**.
 4. Verify on the replica: the same repo/user/issue/activity/org/team/star and
    `lfs_objects` counts; private and org repos clone; `files/lfs/<repoId>/<oid>`
    exists for each LFS object; Last sync OK; web shows the replica banner.
@@ -225,9 +245,10 @@ Useful when changing sync, auth tokens, snapshot format or LFS replication.
    peer's own token** for `POST /backup/v1/sync-request`; the new file must
    arrive via push-triggered sync (not just the timer).
 6. HTTPS: phone Settings → HTTPS → Save → Stop/Start; generate a new pairing
-   code; URL starts https and sync succeeds (SyncEngine trusts the primary's
-   self-signed certificate). SSH clone/push and promotion can be checked at
-   the same time.
+   code; URL starts https and sync succeeds (the replica pins the certificate
+   from the QR). Start the primary with another **server name** and confirm the
+   replica now refuses with *the primary's HTTPS certificate changed* until it
+   is re-paired. SSH clone/push and promotion can be checked at the same time.
 7. Promote on the replica → old primary receives /demote → roles swap.
 
 Emulator networking note: emulator instances have per-instance NAT; the

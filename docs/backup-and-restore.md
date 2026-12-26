@@ -150,9 +150,11 @@ Never keep two phones in PRIMARY role for the same data.
 - A backup token reads the snapshot, which contains users, password hashes,
   PAT hashes, SSH public keys, issues and repo data. It is a sensitive
   credential; treat the QR and token like a password.
-- Sync over HTTPS trusts the primary's self-signed certificate. That matches
-  the trusted-LAN/Tailscale threat model; an active network attacker on an
-  untrusted network is outside the model. Use a private VPN for remote pairs.
+- Sync over HTTPS pins the primary's certificate. The pairing QR carries its
+  SHA-256; a manual URL + token pairing trusts the certificate it sees on the
+  first successful sync and refuses any other from then on. If the primary's
+  certificate is regenerated (new server name, expiry, reinstall), pair again.
+  Over plain HTTP nothing is authenticated; use a private VPN for remote pairs.
 - Any paired device should also be protected: it holds the full mirror.
 - Revocation is immediate at the primary for snapshot/LFS/git tokens; the
   device may still hold old copy data, as with any backup.
@@ -166,6 +168,12 @@ Never keep two phones in PRIMARY role for the same data.
 - **Last sync failed:** open **Logs** for the message; confirm the token is
   still in the primary's device list (not revoked), the primary is running and
   HTTPS certificate mode hasn't changed.
+- **"The primary's HTTPS certificate changed":** the primary regenerated its
+  certificate (server name changed, it expired, the app was reinstalled).
+  Generate a new pairing code there and scan it.
+- **Pairing failed:** the phone stays a primary with its own data. A phone
+  only becomes a replica once the first sync has succeeded, so a wrong address
+  or token leaves nothing half-paired; fix the details and try again.
 - **Android 10–12 says `Snapshot request failed` after QR pairing:** fixed in
   current builds (API 33-only `java.io` calls and JGit 6); update and scan
   again. The primary showing the replica IP only proves the snapshot request

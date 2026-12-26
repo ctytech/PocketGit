@@ -20,7 +20,7 @@ recorded in [Decisions](decisions.md).
   collaborator + webhook UI, issue/PR close/reopen, Following filter.
 - Documentation restructured around tasks and a reference layer.
 
-The v1.2 verification baseline is 40 JVM tests (39 pass, 1 env-gated skip),
+The verification baseline is 96 JVM tests (95 pass, 1 env-gated skip),
 105 E2E checks, clean Android lint for minSdk 29, an API 29 QR-pairing HTTPS
 sync, Chrome desktop/mobile checks, uiautomator phone checks, a real git-lfs
 3.8.1 round trip and a reboot auto-start check. See [Testing](testing.md).

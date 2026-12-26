@@ -35,7 +35,8 @@ adb logcat -s PocketGit AndroidRuntime
 |---|---|---|
 | Page never loads | Server stopped, wrong IP/port, different network, VPN, AP isolation | Start server; compare Server URL; use same Wi-Fi/VPN or Tailscale; disable AP isolation |
 | Works on phone, not on laptop | Laptop can't route to phone's Wi-Fi; firewall | Check subnet/VPN; use `Show QR`; test `curl .../health` |
-| Server won't start / address in use | HTTP or SSH port held by another app; emulator uses 8080 | Settings → choose another port → save → Server → start; ports must differ |
+| Server won't start / address in use | HTTP or SSH port held by another app; emulator uses 8080 | Settings → choose another port → save → Server → start; ports must differ; 18080 is reserved |
+| Server shows STOPPED right after Start | The start failed; the notification is removed rather than claiming "running" | Read Logs for `Server start failed on port N: …` (address in use, unreadable certificate); fix and start again |
 | Changed port doesn't apply | Listener is still on old port until restart | Server → Stop server → Start server; reconnect using new port |
 | Changed HTTPS doesn't apply / browser warning | Requires restart; self-signed certificate | Stop/start; accept browser warning or use private VPN; git may need trust setting |
 | Web loads but API returns 401 | Browser session expired after replica import (by design) | Log in again; sessions are device-local and replaced on snapshot import |
@@ -59,7 +60,12 @@ adb logcat -s PocketGit AndroidRuntime
 | Revoking one phone broke another? | It should not; tokens are per-device | Check you revoked the right label; re-pair the affected phone if needed |
 | Push doesn't notify replica | Replica never sent its URL because its snapshot request failed, or URL changed | Confirm a snapshot fetch happened; check Backup last URL; press Sync now; see Architecture |
 | After sync all users are logged out | Expected | Sessions are not copied; log in again |
-| Last sync failed after enabling HTTPS | Replica must reach https URL; certificate trust built in | Ensure HTTPS server is running; re-generate pairing code for new https URL; check logs |
+| Last sync failed after enabling HTTPS | Replica must reach https URL | Ensure HTTPS server is running; re-generate pairing code for new https URL; check logs |
+| Sync says the primary's HTTPS certificate changed | The primary regenerated its certificate (server name, expiry, reinstall); the replica refuses to send its token to a stranger | Generate a new pairing code on the primary and scan it |
+| Pairing failed, phone stayed primary | Expected: the role changes only after a successful first sync | Check URL and token in the error text; the primary must be running and reachable |
+| Browser rejects the self-signed certificate without a "proceed" link | Old build issued a certificate without subjectAltName | Update; the certificate is reissued at next start (replicas must then re-pair) |
+| Push of a very large repository fails with 413 | A single push is limited to 1 GiB | Use Git LFS for large files or push in smaller batches |
+| Deleting the default branch is rejected | By design, over HTTP and SSH | Point HEAD at another branch first (create it if needed) |
 | Legacy phone lost and you had two old pairs | Pre-v1.2 peers shared one global token | Revoke the legacy rows on the primary and create fresh per-device codes |
 | Promotion made both phones primary | Split-brain: two copies were active | Stop serving on one immediately; pick the authoritative copy; demote/reinstall the other; plan one primary |
 | I need the old data back after uninstall | App-private storage was deleted | There is no in-app recovery without a replica or ZIP backup; restore from promoted replica if you have one |

@@ -15,8 +15,7 @@ imports a snapshot.
 **Not meaningfully protected against:** an attacker with physical access to an
 unlocked phone, a compromised Android OS or a malicious app with root; a
 weak admin password; an active network attacker on an untrusted network
-(especially with plain HTTP or a trust-all HTTPS sync channel); denial of
-service / resource exhaustion; a compromised dependency.
+(especially over plain HTTP); denial of service; a compromised dependency.
 
 **Out of scope by design:** internet-facing deployment, certificate authority
 provisioning, SSO/OAuth, multi-factor authentication, fine-grained PAT scopes,
@@ -39,8 +38,9 @@ rate limiting, account lockout, email verification or password reset.
   after snapshot access.
 - Pairing tokens have **no expiry**. Each device has its own, created by
   Generate pairing code. Deleting the backup_peers row revokes it immediately.
-- Session cookies are HttpOnly and SameSite=Lax. HTTPS is optional and
-  self-signed; a cookie is not given the `Secure` flag on a plain HTTP setup.
+- Session cookies are HttpOnly and SameSite=Lax, and carry `Secure` whenever
+  HTTPS is enabled. HTTPS is optional and self-signed; on a plain HTTP setup
+  the cookie has no `Secure` flag. Expired sessions are pruned at login.
 
 ## Authorization
 
@@ -53,6 +53,8 @@ rate limiting, account lockout, email verification or password reset.
   banner.
 - Public repositories are readable anonymously (web + git). Private ones need
   a valid user (or, for replica sync only, a backup token).
+- `visibility` must be exactly `public` or `private`. An unknown value is
+  rejected; it used to fall back to public.
 - A backup token grants snapshot export (entire metadata), LFS object
   downloads and `git-upload-pack` for all repositories, including private.
   It cannot authenticate as a user, upload, or push.
@@ -62,10 +64,16 @@ rate limiting, account lockout, email verification or password reset.
 - Default HTTP sends credentials and content in clear text. Use HTTPS in
   Settings (self-signed certificate) or, preferably, a private VPN (e.g.
   Tailscale). There is no public CA integration; browsers warn.
-- The replica sync channel accepts the primary's self-signed certificate
-  (trust-all) and verifies the pairing token. In a trusted LAN/VPN the token
-  and path are the authentication; an active network attacker on an untrusted
-  network is outside the model. Use VPN or HTTPS between sites.
+- The replica sync channel accepts exactly the primary's certificate. The
+  pairing QR carries its SHA-256 and the replica pins it; a manual URL + token
+  pairing learns the certificate on its first successful sync (trust on first
+  use). A different certificate later ends the sync with a message asking to
+  pair again, so the pairing token — which opens every private repository —
+  is not shown to whoever else answers at that address. Regenerating the
+  primary's certificate therefore means re-pairing its replicas.
+- Request bodies are bounded: the git, blob, diff, upload and LFS limits are
+  listed in the [API reference](api.md#conventions). A malformed request is
+  answered 400 with a reason, never 500.
 - SSH uses public-key or password auth on port 2222 by default. SSH clients
   record the host key in `known_hosts` on first connection (trust on first
   use); compare it out-of-band if you already know the fingerprint.
@@ -100,7 +108,8 @@ rate limiting, account lockout, email verification or password reset.
 
 - No rate limiting, login throttling or account lockout.
 - No MFA, no PAT scopes, no password reset/change UI.
-- No CA-issued HTTPS; no certificate pinning for the sync channel.
+- No CA-issued HTTPS. The sync channel pins the primary's self-signed
+  certificate; it does not validate a chain.
 - Logs are an in-memory ring of 200 entries, not a durable audit log.
 - The webhook delivery history has no UI and no retry queue.
 - This list is intentionally explicit: plan your network accordingly.
