@@ -331,7 +331,7 @@ See [Backup and restore](backup-and-restore.md) for procedures and caveats.
   backup archive.
 - Webhook only delivers `push`; in-memory logs keep 200 entries.
 - Full guidance: [Security](security.md) · [Operations](operations.md) ·
-  [Roadmap](roadmap.md).
+  [Design decisions](decisions.md).
 
 ## Verification snapshot
 

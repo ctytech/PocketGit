@@ -67,7 +67,7 @@ The complete walkthrough, including tokens, HTTPS and Git LFS, is in [Getting st
 | Call the HTTP API or the LFS endpoint | [API reference](docs/api.md) |
 | Understand the permission and token model | [Security model](docs/security.md) |
 | Build, extend and test the project | [Development](docs/development.md) · [Testing](docs/testing.md) |
-| See what is next and what was deliberately removed | [Roadmap](docs/roadmap.md) · [Decisions](docs/decisions.md) |
+| Understand why PocketGit is built this way and what it leaves out | [Design decisions](docs/decisions.md) |
 
 Every relative link and heading anchor in these pages is checked by `python3 scripts/check_docs.py`.
 
@@ -79,8 +79,8 @@ More screenshots: [web repository](docs/screenshots/web-repository.png), [web ad
 
 - 96 JVM unit tests (95 pass, 1 env-gated skip), including real `git` over the embedded server, and a 105-check API/git/LFS end-to-end suite.
 - v1.2 was verified on API 35 and API 29 (Android 10) emulators, Chrome at 1440 px and 390 px, real `git-lfs` 3.8.1, and a reboot auto-start test. Android lint is clean for minSdk 29. Details: [Testing](docs/testing.md).
-- **Unreleased on `main`:** a code audit for correctness, efficiency and robustness (the Unreleased section of the [Changelog](CHANGELOG.md)). Its unit tests, build, lint and web build pass; the emulator, browser and device checks above have not been repeated on it yet.
-- The data model, API and compatibility notes are in [Architecture](docs/architecture.md) and [API reference](docs/api.md). Historical and deferred items: [Roadmap](docs/roadmap.md).
+- **Unreleased on `main`:** a code audit for correctness, efficiency and robustness. Its unit tests, build, lint and web build pass; the emulator, browser and device checks above have not been repeated on it yet.
+- The data model, API and compatibility notes are in [Architecture](docs/architecture.md) and [API reference](docs/api.md).
 
 Contributions are welcome — start with [CONTRIBUTING.md](CONTRIBUTING.md) and [Development](docs/development.md). For security reports, read [SECURITY.md](SECURITY.md).
 

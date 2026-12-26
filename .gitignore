@@ -35,3 +35,8 @@ web/.vite/
 *.swp
 *~
 __pycache__/
+
+# Change records and plans stay on this machine: the documentation in the
+# repository describes the current version only.
+/CHANGELOG.md
+/docs/roadmap.md

@@ -28,8 +28,7 @@ material collected separately.
 | Threat model, credentials and hardening | [Security model](security.md) |
 | Build setup, code map and contributor workflow | [Development](development.md) |
 | Automated and manual verification | [Testing](testing.md) |
-| Current scope, deferred ideas and approved removals | [Roadmap](roadmap.md) · [Decisions](decisions.md) |
-| Release-to-release changes | [Changelog](../CHANGELOG.md) |
+| Why PocketGit is built this way and what it deliberately leaves out | [Design decisions](decisions.md) |
 
 ## The mental model
 
@@ -74,7 +73,6 @@ material collected separately.
 | File | What it is |
 |---|---|
 | [`../README.md`](../README.md) | Project front door: value, screenshots, quick start, doc map |
-| [`../CHANGELOG.md`](../CHANGELOG.md) | What changed in each milestone |
 | [`../CONTRIBUTING.md`](../CONTRIBUTING.md) | How to propose and submit a change |
 | [`../SECURITY.md`](../SECURITY.md) | How to report a vulnerability |
 | [`../LICENSE`](../LICENSE) | MIT licence |
